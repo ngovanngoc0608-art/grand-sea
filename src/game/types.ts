@@ -171,6 +171,63 @@ export interface QuestDef {
   rewardBounty: number;
 }
 
+export type EnemyVisualKind =
+  | 'gorilla'
+  | 'clown_buggy'
+  | 'saw_fishman'
+  | 'yeti'
+  | 'mafia'
+  | 'admiral'
+  | 'shanks'
+  | 'warden'
+  | 'megalo'
+  | 'magma_admiral'
+  | 'fishman_lord'
+  | 'shandia'
+  | 'enel'
+  | 'cyborg'
+  | 'greybeard'
+  | 'bandit'
+  | 'trainee'
+  | 'monkey'
+  | 'pirate_striped'
+  | 'snowman'
+  | 'prisoner_striped'
+  | 'toga'
+  | 'gladiator'
+  | 'military'
+  | 'spy'
+  | 'fishman'
+  | 'royal_guard';
+
+export type EnemyWeaponKind =
+  | 'sword'
+  | 'saw'
+  | 'trident'
+  | 'pole'
+  | 'bazooka'
+  | 'bisento'
+  | 'ice_blade'
+  | 'cutlass'
+  | 'saber';
+
+export type BossSignatureSkill =
+  | 'ground_smash'
+  | 'chop_split'
+  | 'shark_dash'
+  | 'ice_smash'
+  | 'flash_combo'
+  | 'triple_slash'
+  | 'warden_slash'
+  | 'heavy_slam'
+  | 'magma_rain'
+  | 'water_vortex'
+  | 'bazooka_boom'
+  | 'lightning_cage'
+  | 'missile_barrage'
+  | 'ice_epoch'
+  | 'quake_light';
+
 export interface EnemyTypeDef {
   id: string;
   name: string;
@@ -183,8 +240,16 @@ export interface EnemyTypeDef {
   beliReward: number;
   bountyReward: number;
   isBoss: boolean;
+  isRaidBoss?: boolean;
   hasSword?: boolean;
   hasFruit?: string;
+  hasWeaponKind?: EnemyWeaponKind;
+  hasFlashStep?: boolean;
+  hakiChance?: number;
+  visualKind?: EnemyVisualKind;
+  signatureSkill?: BossSignatureSkill;
+  cloakColor?: string;
+  spawnOffset?: { x: number; y: number };
   aiPolicy: 'chaser' | 'ranged_kiter' | 'charger' | 'boss_aoe';
   shirtColor: string;
   pantsColor: string;

@@ -41,6 +41,8 @@ import {
 import type {
   ActiveModal,
   EnemyTypeDef,
+  EnemyVisualKind,
+  EnemyWeaponKind,
   Faction,
   FruitDef,
   FruitSkillDef,
@@ -103,6 +105,7 @@ interface Projectile {
   hitIds: Set<string>;
   kind: 'orb' | 'spear' | 'beam_bolt' | 'meteor' | 'bullet' | 'fist';
   skillSource?: 'fruit' | 'melee' | 'sword' | 'gun';
+  owner?: EnemyEntity;
 }
 
 interface ActiveAoe {
@@ -121,6 +124,7 @@ interface ActiveAoe {
   burnSec?: number;
   knockback?: number;
   skillSource?: 'fruit' | 'melee' | 'sword' | 'gun';
+  owner?: EnemyEntity;
 }
 
 interface EnemyEntity {
@@ -137,6 +141,7 @@ interface EnemyEntity {
   facing: number;
   walkPhase: number;
   attackCooldown: number;
+  flashStepCooldown: number;
   windupTimer: number;
   windupDuration: number;
   windupTargetX: number;
@@ -150,6 +155,7 @@ interface EnemyEntity {
   koTimer: number;
   respawnTimer: number;
   hasToken: boolean;
+  hasHaki: boolean;
 }
 
 interface ChestState {
@@ -438,24 +444,41 @@ export class GameEngine {
     this.chests = [];
     this.fruitDrops = [];
 
+    const nonBossCounterByIsland = new Map<string, number>();
     for (const type of ENEMY_TYPES) {
       const island = getIslandById(type.islandId);
-      const count = type.isBoss ? 1 : type.id === 'bandit' ? 5 : 4;
+      const count = type.isBoss ? 1 : 3;
+      const typeGroupIdx = nonBossCounterByIsland.get(type.islandId) ?? 0;
+      if (!type.isBoss) {
+        nonBossCounterByIsland.set(type.islandId, typeGroupIdx + 1);
+      }
+
       for (let i = 0; i < count; i++) {
-        // Place Starter Island bandits strictly on the southern combat arc away from the northern NPC plaza
+        // Place Starter Island mobs strictly on the southern combat arc away from the northern NPC plaza
         let sx = island.x;
         let sy = island.y;
-        if (type.islandId === 'starter') {
-          const arcAngle = Math.PI * 0.22 + (Math.PI * 0.56 * i) / Math.max(1, count - 1);
-          const dist = island.radius * (i % 2 === 0 ? 0.58 : 0.72);
+        if (type.spawnOffset && type.isBoss) {
+          sx = island.x + type.spawnOffset.x;
+          sy = island.y + type.spawnOffset.y;
+        } else if (type.islandId === 'starter') {
+          const isTrainee = type.id === 'trainee';
+          const arcAngle = isTrainee
+            ? Math.PI * 0.54 + (Math.PI * 0.24 * i) / Math.max(1, count - 1)
+            : Math.PI * 0.18 + (Math.PI * 0.24 * i) / Math.max(1, count - 1);
+          const dist = island.radius * (i % 2 === 0 ? 0.6 : 0.72);
           sx = island.x + Math.cos(arcAngle) * dist;
           sy = island.y + Math.sin(arcAngle) * dist;
         } else {
-          const angle = (Math.PI * 2 * i) / count + (type.isBoss ? -Math.PI / 2 : 0.4);
-          const dist = type.isBoss ? island.radius * 0.42 : island.radius * (0.5 + (i % 2) * 0.16);
+          const angle =
+            (Math.PI * 2 * i) / count +
+            (type.isBoss ? -Math.PI / 2 : 0.35 + typeGroupIdx * 1.05);
+          const dist = type.isBoss
+            ? island.radius * 0.42
+            : island.radius * (0.48 + (i % 2) * 0.16);
           sx = island.x + Math.cos(angle) * dist;
           sy = island.y + Math.sin(angle) * dist;
         }
+        const rolledHaki = Math.random() < (type.hakiChance ?? 0);
         this.enemies.push({
           uid: `${type.id}_${i}`,
           type,
@@ -470,6 +493,7 @@ export class GameEngine {
           facing: 0,
           walkPhase: i * 1.3,
           attackCooldown: 1 + Math.random(),
+          flashStepCooldown: 2 + Math.random() * 2,
           windupTimer: 0,
           windupDuration: 0,
           windupTargetX: sx,
@@ -483,6 +507,7 @@ export class GameEngine {
           koTimer: 0,
           respawnTimer: 0,
           hasToken: false,
+          hasHaki: rolledHaki,
         });
       }
     }
@@ -2048,6 +2073,8 @@ export class GameEngine {
             e.stunTimer = 0;
             e.burnTimer = 0;
             e.windupTimer = 0;
+            e.hasHaki = Math.random() < (e.type.hakiChance ?? 0);
+            e.flashStepCooldown = 2 + Math.random() * 2;
           }
         }
         continue;
@@ -2055,6 +2082,7 @@ export class GameEngine {
 
       e.hitFlash = Math.max(0, e.hitFlash - dt * 5);
       e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+      e.flashStepCooldown = Math.max(0, e.flashStepCooldown - dt);
 
       if (e.burnTimer > 0) {
         e.burnTimer -= dt;
@@ -2075,25 +2103,267 @@ export class GameEngine {
       const aggroRange = e.type.isBoss ? 440 : 250;
       const canSeePlayer = distToPlayer < aggroRange && !this.isInvisible && this.jumpZ < 85 && !this.inBoat;
 
-      // Finish active attack telegraph
+      // Finish active attack telegraph / execute boss signature skill
       if (e.windupTimer > 0) {
         e.windupTimer -= dt;
         if (e.windupTimer <= 0) {
-          const hitRad = e.type.isBoss ? 120 : e.type.aiPolicy === 'charger' ? 75 : 58;
-          this.aoes.push({
-            x: e.windupTargetX,
-            y: e.windupTargetY,
-            radius: hitRad,
-            color: e.type.hasFruit ? (getFruitById(e.type.hasFruit)?.color ?? '#ef4444') : '#ef4444',
-            secondaryColor: '#fde047',
-            life: 0.28,
-            maxLife: 0.28,
-            fromPlayer: false,
-            damage: e.type.damage,
-            hitDone: false,
-            kind: e.type.isBoss ? 'pillar' : 'ring',
-          });
-          e.attackCooldown = e.type.isBoss ? 2.6 : 2.1;
+          const isl = getIslandById(e.type.islandId);
+          const ang = Math.atan2(e.windupTargetY - e.y, e.windupTargetX - e.x);
+          const sig = e.type.signatureSkill;
+          if (sig === 'chop_split') {
+            for (let k = -1; k <= 1; k++) {
+              const a = ang + k * 0.28;
+              this.projectiles.push({
+                fromPlayer: false,
+                owner: e,
+                x: e.x + Math.cos(a) * 24,
+                y: e.y + Math.sin(a) * 24,
+                vx: Math.cos(a) * 340,
+                vy: Math.sin(a) * 340,
+                radius: 12,
+                damage: Math.round(e.type.damage * 0.9),
+                color: '#ef4444',
+                secondaryColor: '#f8fafc',
+                life: 0.95,
+                maxLife: 0.95,
+                explodeRadius: 30,
+                stunSec: 0,
+                burnSec: 0,
+                knockback: 120,
+                hitIds: new Set(),
+                kind: 'fist',
+              });
+            }
+          } else if (sig === 'shark_dash' || sig === 'warden_slash' || sig === 'flash_combo') {
+            const tx = e.x + Math.cos(ang) * Math.min(180, distToPlayer + 36);
+            const ty = e.y + Math.sin(ang) * Math.min(180, distToPlayer + 36);
+            if (Math.hypot(tx - isl.x, ty - isl.y) < isl.radius - 28) {
+              this.spawnBurst(e.x, e.y, '#e2e8f0', 8, 90, 'circle');
+              e.x = tx;
+              e.y = ty;
+            }
+            this.aoes.push({
+              x: e.x,
+              y: e.y,
+              radius: sig === 'flash_combo' ? 92 : 112,
+              color: sig === 'shark_dash' ? '#0ea5e9' : sig === 'warden_slash' ? '#334155' : '#f8fafc',
+              secondaryColor: '#fde047',
+              life: 0.3,
+              maxLife: 0.3,
+              fromPlayer: false,
+              owner: e,
+              damage: e.type.damage,
+              hitDone: false,
+              kind: 'ring',
+            });
+          } else if (sig === 'triple_slash') {
+            for (let k = -1; k <= 1; k++) {
+              const a = ang + k * 0.3;
+              this.projectiles.push({
+                fromPlayer: false,
+                owner: e,
+                x: e.x + Math.cos(a) * 26,
+                y: e.y + Math.sin(a) * 26,
+                vx: Math.cos(a) * 430,
+                vy: Math.sin(a) * 430,
+                radius: 15,
+                damage: Math.round(e.type.damage * 0.95),
+                color: '#38bdf8',
+                secondaryColor: '#ffffff',
+                life: 1.0,
+                maxLife: 1.0,
+                explodeRadius: 34,
+                stunSec: 0,
+                burnSec: 0,
+                knockback: 140,
+                hitIds: new Set(),
+                kind: 'beam_bolt',
+              });
+            }
+          } else if (sig === 'magma_rain') {
+            for (let k = 0; k < 4; k++) {
+              const ox = (Math.random() - 0.5) * 140;
+              const oy = (Math.random() - 0.5) * 140;
+              this.aoes.push({
+                x: e.windupTargetX + ox,
+                y: e.windupTargetY + oy,
+                radius: 78,
+                color: '#ea580c',
+                secondaryColor: '#fde047',
+                life: 0.45,
+                maxLife: 0.45,
+                fromPlayer: false,
+                owner: e,
+                damage: Math.round(e.type.damage * 0.85),
+                hitDone: false,
+                kind: 'lava',
+              });
+            }
+          } else if (sig === 'water_vortex') {
+            this.projectiles.push({
+              fromPlayer: false,
+              owner: e,
+              x: e.x + Math.cos(ang) * 24,
+              y: e.y + Math.sin(ang) * 24,
+              vx: Math.cos(ang) * 410,
+              vy: Math.sin(ang) * 410,
+              radius: 18,
+              damage: e.type.damage,
+              color: '#0284c7',
+              secondaryColor: '#e0f2fe',
+              life: 1.1,
+              maxLife: 1.1,
+              explodeRadius: 56,
+              stunSec: 0,
+              burnSec: 0,
+              knockback: 150,
+              hitIds: new Set(),
+              kind: 'beam_bolt',
+            });
+          } else if (sig === 'bazooka_boom') {
+            this.projectiles.push({
+              fromPlayer: false,
+              owner: e,
+              x: e.x + Math.cos(ang) * 24,
+              y: e.y + Math.sin(ang) * 24,
+              vx: Math.cos(ang) * 380,
+              vy: Math.sin(ang) * 380,
+              radius: 14,
+              damage: e.type.damage,
+              color: '#f97316',
+              secondaryColor: '#fef08a',
+              life: 1.2,
+              maxLife: 1.2,
+              explodeRadius: 88,
+              stunSec: 0,
+              burnSec: 0,
+              knockback: 160,
+              hitIds: new Set(),
+              kind: 'orb',
+            });
+          } else if (sig === 'lightning_cage') {
+            for (let k = 0; k < 4; k++) {
+              const ca = (Math.PI * 2 * k) / 4 + Math.random() * 0.4;
+              this.aoes.push({
+                x: e.windupTargetX + Math.cos(ca) * 74,
+                y: e.windupTargetY + Math.sin(ca) * 74,
+                radius: 68,
+                color: '#38bdf8',
+                secondaryColor: '#fef08a',
+                life: 0.36,
+                maxLife: 0.36,
+                fromPlayer: false,
+                owner: e,
+                damage: Math.round(e.type.damage * 0.85),
+                hitDone: false,
+                kind: 'pillar',
+              });
+            }
+          } else if (sig === 'missile_barrage') {
+            for (let k = -1; k <= 1; k++) {
+              const a = ang + k * 0.24;
+              this.projectiles.push({
+                fromPlayer: false,
+                owner: e,
+                x: e.x + Math.cos(a) * 22,
+                y: e.y + Math.sin(a) * 22,
+                vx: Math.cos(a) * 440,
+                vy: Math.sin(a) * 440,
+                radius: 11,
+                damage: Math.round(e.type.damage * 0.85),
+                color: '#ef4444',
+                secondaryColor: '#fde047',
+                life: 1.0,
+                maxLife: 1.0,
+                explodeRadius: 64,
+                stunSec: 0,
+                burnSec: 0,
+                knockback: 120,
+                hitIds: new Set(),
+                kind: 'orb',
+              });
+            }
+          } else if (sig === 'ice_epoch') {
+            this.aoes.push({
+              x: e.windupTargetX,
+              y: e.windupTargetY,
+              radius: 175,
+              color: '#38bdf8',
+              secondaryColor: '#e0f2fe',
+              life: 0.48,
+              maxLife: 0.48,
+              fromPlayer: false,
+              owner: e,
+              damage: e.type.damage,
+              hitDone: false,
+              kind: 'ice',
+            });
+          } else if (sig === 'quake_light') {
+            this.aoes.push({
+              x: e.x,
+              y: e.y,
+              radius: 195,
+              color: '#f8fafc',
+              secondaryColor: '#fde047',
+              life: 0.48,
+              maxLife: 0.48,
+              fromPlayer: false,
+              owner: e,
+              damage: e.type.damage,
+              hitDone: false,
+              kind: 'domain',
+            });
+            for (let k = -1; k <= 1; k++) {
+              const a = ang + k * 0.28;
+              this.projectiles.push({
+                fromPlayer: false,
+                owner: e,
+                x: e.x + Math.cos(a) * 28,
+                y: e.y + Math.sin(a) * 28,
+                vx: Math.cos(a) * 480,
+                vy: Math.sin(a) * 480,
+                radius: 14,
+                damage: Math.round(e.type.damage * 0.8),
+                color: '#fef08a',
+                secondaryColor: '#ffffff',
+                life: 1.0,
+                maxLife: 1.0,
+                explodeRadius: 42,
+                stunSec: 0,
+                burnSec: 0,
+                knockback: 140,
+                hitIds: new Set(),
+                kind: 'beam_bolt',
+              });
+            }
+          } else {
+            const hitRad = sig === 'ground_smash' || sig === 'ice_smash' || sig === 'heavy_slam'
+              ? 135
+              : e.type.isBoss ? 120 : e.type.aiPolicy === 'charger' ? 75 : 58;
+            this.aoes.push({
+              x: e.windupTargetX,
+              y: e.windupTargetY,
+              radius: hitRad,
+              color: sig === 'ice_smash'
+                ? '#7dd3fc'
+                : sig === 'ground_smash'
+                ? '#b45309'
+                : sig === 'heavy_slam'
+                ? '#64748b'
+                : e.type.hasFruit
+                ? (getFruitById(e.type.hasFruit)?.color ?? '#ef4444')
+                : '#ef4444',
+              secondaryColor: '#fde047',
+              life: 0.3,
+              maxLife: 0.3,
+              fromPlayer: false,
+              owner: e,
+              damage: e.type.damage,
+              hitDone: false,
+              kind: sig === 'ice_smash' ? 'ice' : e.type.isBoss ? 'pillar' : 'ring',
+            });
+          }
+          e.attackCooldown = e.type.isBoss ? 2.5 : 2.1;
           e.hasToken = false;
         }
         continue;
@@ -2102,6 +2372,20 @@ export class GameEngine {
       if (canSeePlayer) {
         const ang = Math.atan2(this.py - e.y, this.px - e.x);
         e.facing = ang;
+
+        // Flash Step (Soru) blink for elite enemies and bosses with hasFlashStep
+        if (e.type.hasFlashStep && e.flashStepCooldown <= 0 && distToPlayer > 140 && distToPlayer < 300) {
+          const bx = this.px - Math.cos(ang) * 58;
+          const by = this.py - Math.sin(ang) * 58;
+          const isl = getIslandById(e.type.islandId);
+          if (Math.hypot(bx - isl.x, by - isl.y) < isl.radius - 28) {
+            this.spawnBurst(e.x, e.y, '#f8fafc', 10, 95, 'circle');
+            e.x = bx;
+            e.y = by;
+            this.spawnBurst(e.x, e.y, '#e2e8f0', 10, 95, 'circle');
+            e.flashStepCooldown = e.type.isBoss ? 4.5 : 6.0;
+          }
+        }
 
         if (!e.hasToken && usedTokens < MAX_ATTACK_TOKENS && distToPlayer < 260 && e.attackCooldown <= 0) {
           e.hasToken = true;
@@ -2150,6 +2434,7 @@ export class GameEngine {
           if (policy === 'ranged_kiter') {
             this.projectiles.push({
               fromPlayer: false,
+              owner: e,
               x: e.x + Math.cos(ang) * 20,
               y: e.y + Math.sin(ang) * 20,
               vx: Math.cos(ang) * 340,
@@ -2170,7 +2455,7 @@ export class GameEngine {
             e.attackCooldown = 2.0;
             e.hasToken = false;
           } else if (policy === 'boss_aoe' || policy === 'charger') {
-            // Telegraph windup (0.48s - 0.68s) before heavy strike
+            // Telegraph windup (0.45s - 0.65s) before heavy strike / signature skill
             e.windupDuration = e.type.isBoss ? 0.65 : 0.45;
             e.windupTimer = e.windupDuration;
             e.windupTargetX = this.px;
@@ -2178,12 +2463,17 @@ export class GameEngine {
             this.aoes.push({
               x: e.windupTargetX,
               y: e.windupTargetY,
-              radius: e.type.isBoss ? 120 : 72,
-              color: '#ef4444',
+              radius: e.type.signatureSkill === 'quake_light'
+                ? 180
+                : e.type.signatureSkill === 'ice_epoch'
+                ? 165
+                : e.type.isBoss ? 120 : 72,
+              color: e.type.isRaidBoss ? '#facc15' : '#ef4444',
               secondaryColor: '#fecaca',
               life: e.windupDuration,
               maxLife: e.windupDuration,
               fromPlayer: false,
+              owner: e,
               damage: 0,
               hitDone: true,
               kind: 'telegraph',
@@ -2210,12 +2500,13 @@ export class GameEngine {
   private hitPlayer(rawDamage: number, attacker: EnemyEntity | null) {
     if (this.isInvisible) return;
 
-    // Blade fruit sword immunity
+    // Blade fruit sword immunity (bypassed by Haki!)
     if (
       attacker &&
       isBladeImmune({
         playerFruitId: this.save.fruitId,
         enemyHasSword: Boolean(attacker.type.hasSword),
+        enemyHasHaki: attacker.hasHaki,
       })
     ) {
       this.spawnFloatingText(this.px, this.py - 34, 'MIỄN KIẾM!', '#bae6fd', 15);
@@ -2223,7 +2514,7 @@ export class GameEngine {
       return;
     }
 
-    // Logia elemental physical immunity
+    // Logia elemental physical immunity (bypassed by Haki & Bosses!)
     if (
       attacker &&
       isLogiaImmune({
@@ -2231,6 +2522,7 @@ export class GameEngine {
         playerLevel: this.save.level,
         enemyLevel: attacker.type.level,
         enemyIsBoss: attacker.type.isBoss,
+        enemyHasHaki: attacker.hasHaki,
       })
     ) {
       const f = getFruitById(this.save.fruitId);
@@ -2414,7 +2706,15 @@ export class GameEngine {
           }
         }
       } else if (Math.hypot(this.px - p.x, this.py - p.y) <= 26 + p.radius) {
-        this.hitPlayer(p.damage, null);
+        if (p.explodeRadius > 45) {
+          this.aoes.push({
+            x: p.x, y: p.y, radius: p.explodeRadius, color: p.color, secondaryColor: p.secondaryColor,
+            life: 0.32, maxLife: 0.32, fromPlayer: false, owner: p.owner, damage: p.damage, hitDone: false,
+            kind: 'ring',
+          });
+        } else {
+          this.hitPlayer(p.damage, p.owner ?? null);
+        }
         p.life = 0;
       }
 
@@ -2424,6 +2724,12 @@ export class GameEngine {
             x: p.x, y: p.y, radius: p.explodeRadius, color: p.color, secondaryColor: p.secondaryColor,
             life: 0.42, maxLife: 0.42, fromPlayer: true, damage: p.damage, hitDone: false,
             kind: 'pillar', stunSec: p.stunSec, burnSec: p.burnSec, skillSource: p.skillSource,
+          });
+        } else if (!p.fromPlayer && p.explodeRadius > 55) {
+          this.aoes.push({
+            x: p.x, y: p.y, radius: p.explodeRadius, color: p.color, secondaryColor: p.secondaryColor,
+            life: 0.32, maxLife: 0.32, fromPlayer: false, owner: p.owner, damage: Math.round(p.damage * 0.7), hitDone: false,
+            kind: 'ring',
           });
         }
         this.projectiles.splice(i, 1);
@@ -2460,7 +2766,7 @@ export class GameEngine {
             }
           }
         } else if (Math.hypot(this.px - a.x, this.py - a.y) <= a.radius + 16) {
-          this.hitPlayer(a.damage, null);
+          this.hitPlayer(a.damage, a.owner ?? null);
         }
       }
       if (a.life <= 0) this.aoes.splice(i, 1);
@@ -3098,17 +3404,21 @@ export class GameEngine {
       auraOn?: boolean;
       facing: number;
       swordColor?: string;
+      weaponKind?: EnemyWeaponKind;
       cloakColor?: string;
       squashX?: number;
       squashY?: number;
       alpha?: number;
       transformFruit?: string | null;
+      visualKind?: EnemyVisualKind;
+      isBoss?: boolean;
     },
   ) {
     const {
       x, y, z = 0, scale = 1, shirtColor, pantsColor, hairColor, hatColor,
       walkPhase, attackAnim = 0, hitFlash = 0, auraOn = false, swordColor,
-      cloakColor, squashX = 1, squashY = 1, alpha = 1, transformFruit = null,
+      weaponKind, cloakColor, squashX = 1, squashY = 1, alpha = 1,
+      transformFruit = null, visualKind, isBoss = false,
     } = params;
 
     ctx.save();
@@ -3124,12 +3434,48 @@ export class GameEngine {
     ctx.translate(0, -z);
     ctx.scale(scale * squashX, scale * squashY);
 
+    // Back accessories by visualKind (Enel drum ring, Shandia wings)
+    if (visualKind === 'enel') {
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, -18, 22, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI * 2 * i) / 6 - Math.PI / 2;
+        ctx.fillStyle = '#fef08a';
+        ctx.strokeStyle = '#b45309';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 22, -18 + Math.sin(a) * 22, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (visualKind === 'shandia') {
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-12, -10);
+      ctx.lineTo(-30, -24);
+      ctx.lineTo(-24, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, -10);
+      ctx.lineTo(30, -24);
+      ctx.lineTo(24, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
     // Beast Transformation Visuals
     if (transformFruit === 'dragon') {
       ctx.fillStyle = '#dc2626';
       ctx.strokeStyle = '#450a0a';
       ctx.lineWidth = 3;
-      // Giant dragon wings
       const flap = Math.sin(this.worldTime * 7) * 8;
       ctx.beginPath();
       ctx.moveTo(-16, -6);
@@ -3171,14 +3517,35 @@ export class GameEngine {
     const swing = Math.sin(walkPhase) * 6;
     const armAtk = attackAnim > 0 ? Math.sin(attackAnim * 28) * 14 : 0;
 
-    // Cloak
+    // Cloak (Vice Admiral, Ice Admiral, Saber Expert, Greybeard, Chef/Bobby)
     if (cloakColor) {
       ctx.fillStyle = cloakColor;
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
-      ctx.fillRect(-16, -12, 32, 26);
-      ctx.strokeRect(-16, -12, 32, 26);
+      ctx.fillRect(-17, -12, 34, 28);
+      ctx.strokeRect(-17, -12, 34, 28);
+      if (visualKind === 'admiral' || visualKind === 'greybeard') {
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(-15, -12, 5, 4);
+        ctx.fillRect(10, -12, 5, 4);
+      }
     }
+
+    // Skin color overrides by visualKind
+    const skinColor =
+      visualKind === 'gorilla'
+        ? (isBoss ? '#92400e' : '#374151')
+        : visualKind === 'monkey'
+        ? '#b45309'
+        : visualKind === 'yeti' || visualKind === 'snowman'
+        ? '#f8fafc'
+        : visualKind === 'saw_fishman'
+        ? '#64748b'
+        : visualKind === 'fishman' || visualKind === 'fishman_lord'
+        ? '#38bdf8'
+        : visualKind === 'cyborg'
+        ? '#94a3b8'
+        : '#fde6c4';
 
     // Legs (blocky Roblox style)
     ctx.strokeStyle = '#0f172a';
@@ -3194,8 +3561,43 @@ export class GameEngine {
     ctx.fillRect(-13, -12, 26, 20);
     ctx.strokeRect(-13, -12, 26, 20);
 
+    // Striped outfits (Chef/Bobby, Pirate, Prisoner, Warden)
+    if (hitFlash <= 0 && (visualKind === 'clown_buggy' || visualKind === 'pirate_striped')) {
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(-12, -8, 24, 4);
+      ctx.fillRect(-12, 0, 24, 4);
+    } else if (hitFlash <= 0 && (visualKind === 'prisoner_striped' || visualKind === 'warden')) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-12, -8, 24, 3);
+      ctx.fillRect(-12, -1, 24, 3);
+      ctx.fillRect(-12, 5, 24, 3);
+    } else if (hitFlash <= 0 && visualKind === 'cyborg') {
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(0, -11, 12, 18);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-6, -5, 12, 6);
+    } else if (hitFlash <= 0 && visualKind === 'megalo') {
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(-19, -15, 12, 10);
+      ctx.strokeRect(-19, -15, 12, 10);
+      ctx.fillRect(7, -15, 12, 10);
+      ctx.strokeRect(7, -15, 12, 10);
+    } else if (hitFlash <= 0 && visualKind === 'magma_admiral') {
+      ctx.fillStyle = '#ea580c';
+      ctx.fillRect(-12, -10, 24, 6);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-8, -8, 16, 2);
+    } else if (hitFlash <= 0 && visualKind === 'royal_guard') {
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(-12, -11, 24, 5);
+    } else if (hitFlash <= 0 && visualKind === 'toga') {
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(-12, -10, 24, 4);
+    }
+
     // Arms (blackened if Aura Haki Vũ Trang is ON!)
-    const armColor = auraOn ? '#18181b' : (hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#fde047' : '#fcd5b5'));
+    const baseArm = hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#fde047' : skinColor);
+    const armColor = auraOn ? '#18181b' : baseArm;
     ctx.fillStyle = armColor;
     ctx.fillRect(-21, -10 - swing * 0.4, 8, 16);
     ctx.strokeRect(-21, -10 - swing * 0.4, 8, 16);
@@ -3204,28 +3606,125 @@ export class GameEngine {
 
     if (auraOn) {
       ctx.strokeStyle = '#f8fafc';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.4;
       ctx.strokeRect(-21, -10 - swing * 0.4, 8, 16);
       ctx.strokeRect(13, -10 + swing * 0.4 - armAtk, 8, 16);
     }
 
-    // Sword in right hand
-    if (swordColor) {
+    // Weapons in right hand (authentic custom silhouettes)
+    const activeWeaponKind: EnemyWeaponKind | undefined = weaponKind ?? (swordColor ? 'sword' : undefined);
+    if (activeWeaponKind) {
       ctx.save();
       ctx.translate(18, -2 - armAtk);
-      ctx.rotate(-0.6 + (attackAnim > 0 ? 1.5 : 0));
-      ctx.fillStyle = auraOn ? '#18181b' : swordColor;
+      ctx.rotate(-0.55 + (attackAnim > 0 ? 1.45 : 0));
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
-      ctx.fillRect(-3, -34, 6, 32);
-      ctx.strokeRect(-3, -34, 6, 32);
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(-7, -3, 14, 4);
+      const wColor = auraOn ? '#18181b' : (swordColor ?? '#cbd5e1');
+
+      if (activeWeaponKind === 'saw') {
+        ctx.fillStyle = wColor;
+        ctx.beginPath();
+        ctx.moveTo(-4, 0);
+        ctx.lineTo(-6, -42);
+        ctx.lineTo(0, -48);
+        ctx.lineTo(6, -38);
+        ctx.lineTo(3, -32);
+        ctx.lineTo(7, -26);
+        ctx.lineTo(3, -20);
+        ctx.lineTo(7, -14);
+        ctx.lineTo(4, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(-7, -3, 14, 5);
+      } else if (activeWeaponKind === 'trident') {
+        ctx.fillStyle = auraOn ? '#18181b' : '#0284c7';
+        ctx.fillRect(-2, -40, 4, 42);
+        ctx.strokeRect(-2, -40, 4, 42);
+        ctx.fillStyle = wColor;
+        ctx.fillRect(-9, -42, 18, 4);
+        ctx.fillRect(-9, -52, 3, 12);
+        ctx.fillRect(-1.5, -55, 3, 15);
+        ctx.fillRect(6, -52, 3, 12);
+      } else if (activeWeaponKind === 'pole') {
+        ctx.fillStyle = auraOn ? '#18181b' : '#fbbf24';
+        ctx.fillRect(-2.5, -48, 5, 52);
+        ctx.strokeRect(-2.5, -48, 5, 52);
+        ctx.beginPath();
+        ctx.arc(0, -48, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (activeWeaponKind === 'bazooka') {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(-5, -34, 11, 30);
+        ctx.strokeRect(-5, -34, 11, 30);
+        ctx.fillStyle = '#f97316';
+        ctx.fillRect(-6, -37, 13, 5);
+      } else if (activeWeaponKind === 'bisento') {
+        ctx.fillStyle = auraOn ? '#18181b' : '#78350f';
+        ctx.fillRect(-2.5, -38, 5, 42);
+        ctx.strokeRect(-2.5, -38, 5, 42);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(-6, -38, 12, 5);
+        ctx.fillStyle = wColor;
+        ctx.beginPath();
+        ctx.moveTo(-2, -38);
+        ctx.lineTo(10, -50);
+        ctx.lineTo(1, -60);
+        ctx.lineTo(-4, -38);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (activeWeaponKind === 'ice_blade') {
+        ctx.fillStyle = '#7dd3fc';
+        ctx.beginPath();
+        ctx.moveTo(-3, -2);
+        ctx.lineTo(-4, -34);
+        ctx.lineTo(0, -44);
+        ctx.lineTo(4, -34);
+        ctx.lineTo(3, -2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#0284c7';
+        ctx.fillRect(-7, -3, 14, 4);
+      } else if (activeWeaponKind === 'saber') {
+        ctx.fillStyle = wColor;
+        ctx.beginPath();
+        ctx.moveTo(-3, -2);
+        ctx.lineTo(-4, -36);
+        ctx.lineTo(2, -40);
+        ctx.lineTo(4, -2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(-8, -4, 16, 5);
+      } else if (activeWeaponKind === 'cutlass') {
+        ctx.fillStyle = wColor;
+        ctx.beginPath();
+        ctx.moveTo(-2, -2);
+        ctx.lineTo(-5, -28);
+        ctx.lineTo(3, -34);
+        ctx.lineTo(4, -2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-6, -3, 12, 4);
+      } else {
+        ctx.fillStyle = wColor;
+        ctx.fillRect(-3, -34, 6, 32);
+        ctx.strokeRect(-3, -34, 6, 32);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-7, -3, 14, 4);
+      }
       ctx.restore();
     }
 
     // Blocky Head
-    ctx.fillStyle = hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#facc15' : '#fde6c4');
+    ctx.fillStyle = hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#facc15' : skinColor);
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
@@ -3233,8 +3732,64 @@ export class GameEngine {
     ctx.fill();
     ctx.stroke();
 
-    // Hair / Hat
-    if (hatColor) {
+    // Hair / Hat / Crown / Helmet
+    if (visualKind === 'gorilla' && isBoss) {
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(-11, -32);
+      ctx.lineTo(-13, -44);
+      ctx.lineTo(-5, -37);
+      ctx.lineTo(0, -47);
+      ctx.lineTo(5, -37);
+      ctx.lineTo(13, -44);
+      ctx.lineTo(11, -32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (visualKind === 'fishman_lord') {
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(-10, -32);
+      ctx.lineTo(-11, -42);
+      ctx.lineTo(0, -46);
+      ctx.lineTo(11, -42);
+      ctx.lineTo(10, -32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (visualKind === 'mafia') {
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(-17, -34, 34, 4);
+      ctx.fillRect(-11, -44, 22, 11);
+      ctx.strokeRect(-11, -44, 22, 11);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(-11, -36, 22, 2.5);
+    } else if (visualKind === 'gladiator') {
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.roundRect(-13, -38, 26, 12, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(-3, -46, 6, 9);
+    } else if (visualKind === 'shandia') {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(-13, -36, 26, 6);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(-2, -48, 4, 13);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-8, -44, 4, 9);
+      ctx.fillRect(4, -44, 4, 9);
+    } else if (visualKind === 'clown_buggy') {
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.roundRect(-16, -40, 32, 10, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-15, -31, 4, 14);
+      ctx.fillRect(11, -31, 4, 14);
+    } else if (hatColor) {
       ctx.fillStyle = hatColor;
       ctx.beginPath();
       ctx.roundRect(-15, -38, 30, 10, 3);
@@ -3246,13 +3801,50 @@ export class GameEngine {
       ctx.strokeRect(-13, -35, 26, 9);
     }
 
-    // Expressive eyes
+    // Expressive eyes & signature facial details
     const lookX = Math.cos(params.facing) * 2;
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(-6 + lookX, -23, 3.5, 4.5);
-    ctx.fillRect(2.5 + lookX, -23, 3.5, 4.5);
-    // Determined mouth
-    ctx.fillRect(-4 + lookX, -16, 8, 2);
+    if (visualKind === 'mafia' || visualKind === 'cyborg' || (visualKind === 'admiral' && isBoss)) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-10 + lookX, -25, 9, 5);
+      ctx.fillRect(1 + lookX, -25, 9, 5);
+      ctx.fillRect(-2 + lookX, -24, 4, 2);
+    } else {
+      ctx.fillStyle = visualKind === 'yeti' ? '#dc2626' : '#0f172a';
+      ctx.fillRect(-6 + lookX, -23, 3.5, 4.5);
+      ctx.fillRect(2.5 + lookX, -23, 3.5, 4.5);
+    }
+
+    if (visualKind === 'clown_buggy') {
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(lookX, -19, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (visualKind === 'saw_fishman') {
+      ctx.fillStyle = '#64748b';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(lookX - 2, -20);
+      ctx.lineTo(lookX + 18, -19);
+      ctx.lineTo(lookX - 2, -16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (visualKind === 'greybeard') {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-18 + lookX, -22);
+      ctx.quadraticCurveTo(lookX, -12, 18 + lookX, -22);
+      ctx.quadraticCurveTo(lookX, -17, -18 + lookX, -22);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-4 + lookX, -16, 8, 2);
+    }
 
     ctx.restore();
   }
@@ -3383,31 +3975,38 @@ export class GameEngine {
       pantsColor: e.type.pantsColor,
       hairColor: e.type.hairColor,
       hatColor: e.type.hatColor,
+      cloakColor: e.type.cloakColor,
       walkPhase: e.walkPhase,
       hitFlash: e.hitFlash,
+      auraOn: e.hasHaki,
       facing: e.facing,
-      swordColor: e.type.hasSword ? '#cbd5e1' : undefined,
+      swordColor: e.type.hasSword ? (e.type.weaponColor ?? '#cbd5e1') : undefined,
+      weaponKind: e.type.hasWeaponKind,
+      visualKind: e.type.visualKind,
+      isBoss: e.type.isBoss,
       alpha: koAlpha,
     });
 
     if (e.dead) return;
 
     // Overhead level & HP bar
-    const bw = e.type.isBoss ? 86 : 48;
+    const bw = e.type.isRaidBoss ? 112 : e.type.isBoss ? 86 : 48;
     const bh = e.type.isBoss ? 9 : 6;
-    const by = e.y - 44 * e.type.scale;
+    const by = e.y - 46 * e.type.scale;
     ctx.fillStyle = 'rgba(15,23,42,0.82)';
     ctx.fillRect(e.x - bw / 2, by, bw, bh);
-    ctx.fillStyle = e.type.isBoss ? '#f59e0b' : '#22c55e';
+    ctx.fillStyle = e.type.isRaidBoss ? '#dc2626' : e.type.isBoss ? '#f59e0b' : '#22c55e';
     ctx.fillRect(e.x - bw / 2 + 1, by + 1, (bw - 2) * (e.hp / e.maxHp), bh - 2);
 
     ctx.textAlign = 'center';
     ctx.font = e.type.isBoss ? '800 12px "Be Vietnam Pro", sans-serif' : '700 10px "Be Vietnam Pro", sans-serif';
     ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(15,23,42,0.85)';
-    const lbl = `Lv.${e.type.level} ${e.type.isBoss ? '★ ' : ''}${e.type.name}`;
+    ctx.strokeStyle = 'rgba(15,23,42,0.88)';
+    const badge = e.type.isRaidBoss ? '★ RAID BOSS · ' : e.type.isBoss ? '★ ' : '';
+    const hakiTag = e.hasHaki && !e.type.isBoss ? ' [Haki]' : '';
+    const lbl = `Lv.${e.type.level} ${badge}${e.type.name}${hakiTag}`;
     ctx.strokeText(lbl, e.x, by - 5);
-    ctx.fillStyle = e.type.isBoss ? '#fde047' : '#ffffff';
+    ctx.fillStyle = e.type.isRaidBoss ? '#fb7185' : e.type.isBoss ? '#fde047' : e.hasHaki ? '#e2e8f0' : '#ffffff';
     ctx.fillText(lbl, e.x, by - 5);
 
     if (e.stunTimer > 0) {

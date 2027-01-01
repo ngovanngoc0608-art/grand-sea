@@ -18,7 +18,7 @@ import {
   parseSaveData,
   rollGachaFruit,
 } from './rules';
-import { FRUITS, ISLANDS, WORLD_SIZE } from './data';
+import { ENEMY_TYPES, FRUITS, ISLANDS, QUESTS, WORLD_SIZE } from './data';
 
 test('new player starts with NO devil fruit and default Combat melee', () => {
   const save = createNewSave('pirate');
@@ -181,4 +181,53 @@ test('stock generator and save round-trip preserve data safely', () => {
   assert.equal(loaded?.level, 12);
   assert.equal(loaded?.fruitId, 'light');
   assert.equal(parseSaveData('{bad json'), null);
+});
+
+test('all 17 Update 30 Sea 1 bosses exist with expected levels and signature skills', () => {
+  const expectedBossLevels: Record<string, number> = {
+    gorilla_king: 25,
+    chef_boss: 55,
+    the_saw: 100,
+    yeti: 110,
+    mob_boss: 120,
+    vice_admiral: 130,
+    saber_expert: 200,
+    warden: 220,
+    chief_warden: 230,
+    megalo_guard: 240,
+    magma_admiral: 350,
+    fishman_lord: 425,
+    wysper: 500,
+    thunder_god: 575,
+    cyborg_boss: 675,
+    ice_admiral: 700,
+    greybeard: 750,
+  };
+  for (const [id, lv] of Object.entries(expectedBossLevels)) {
+    const boss = ENEMY_TYPES.find((e) => e.id === id);
+    assert.ok(boss, `missing boss ${id}`);
+    assert.equal(boss.isBoss, true, `${id} should be boss`);
+    assert.equal(boss.level, lv, `${id} level mismatch`);
+    assert.ok(boss.signatureSkill, `${id} should define signatureSkill`);
+  }
+  const greybeard = ENEMY_TYPES.find((e) => e.id === 'greybeard');
+  assert.equal(greybeard?.isRaidBoss, true);
+});
+
+test('Starter Island, Haki chances, and all quests reference valid Update 30 enemies', () => {
+  const starterMobs = ENEMY_TYPES.filter((e) => e.islandId === 'starter');
+  const bandit = starterMobs.find((e) => e.id === 'bandit');
+  const trainee = starterMobs.find((e) => e.id === 'trainee');
+  assert.equal(bandit?.level, 5);
+  assert.equal(trainee?.level, 5);
+
+  const milSoldier = ENEMY_TYPES.find((e) => e.id === 'military_soldier');
+  const milSpy = ENEMY_TYPES.find((e) => e.id === 'military_spy');
+  assert.equal(milSoldier?.hakiChance, 0.5);
+  assert.equal(milSpy?.hakiChance, 1);
+
+  const validEnemyIds = new Set(ENEMY_TYPES.map((e) => e.id));
+  for (const q of QUESTS) {
+    assert.ok(validEnemyIds.has(q.enemyTypeId), `quest ${q.id} references unknown enemy ${q.enemyTypeId}`);
+  }
 });
