@@ -1,0 +1,6 @@
+{
+  "name": "Grand Sea: Blox Fruits 2D",
+  "description": "Trò chơi nhập vai hành động thế giới mở 2D lấy cảm hứng từ Blox Fruits Sea 1 với 14 hòn đảo, 12 Trái Ác Quỷ, 5 phong cách võ thuật, hệ thống Haki, thuyền biển và nhiệm vụ cày cấp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

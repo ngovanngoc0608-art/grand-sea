@@ -1,0 +1,3486 @@
+import { sound } from './audio';
+import {
+  ENEMY_TYPES,
+  FRUITS,
+  HAKI_COSTS,
+  ISLANDS,
+  MELEES,
+  NPCS,
+  WORLD_SIZE,
+  getFruitById,
+  getGunById,
+  getIslandById,
+  getMeleeById,
+  getQuestById,
+  getSwordById,
+} from './data';
+import {
+  SAVE_STORAGE_KEY,
+  STOCK_STORAGE_KEY,
+  advanceQuestProgress,
+  applyExpAndLevelUp,
+  canMoveBoatTo,
+  computeAttackDamage,
+  computeMaxEnergy,
+  computeMaxHp,
+  createNewSave,
+  findIslandAtPoint,
+  formatBeli,
+  generateFruitStock,
+  getBoatCost,
+  getExpToNext,
+  getGachaCost,
+  getMasteryForFruitOrMelee,
+  getWaterDamagePerSec,
+  isBladeImmune,
+  isLandPoint,
+  isLogiaImmune,
+  parseSaveData,
+  rollGachaFruit,
+} from './rules';
+import type {
+  ActiveModal,
+  EnemyTypeDef,
+  Faction,
+  FruitDef,
+  FruitSkillDef,
+  FruitStockState,
+  GameScreenState,
+  HudSnapshot,
+  IslandDef,
+  IslandProp,
+  MeleeDef,
+  MeleeSkillDef,
+  NpcDef,
+  PlayerSaveData,
+  SkillKey,
+  WeaponSlot,
+} from './types';
+
+interface Particle {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+  alpha: number;
+  kind: 'circle' | 'square' | 'ring' | 'spark' | 'bubble';
+}
+
+interface FloatingText {
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+  size: number;
+}
+
+interface Projectile {
+  fromPlayer: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  color: string;
+  secondaryColor: string;
+  life: number;
+  maxLife: number;
+  explodeRadius: number;
+  stunSec: number;
+  burnSec: number;
+  knockback: number;
+  pullToPlayer?: boolean;
+  piercing?: boolean;
+  hitIds: Set<string>;
+  kind: 'orb' | 'spear' | 'beam_bolt' | 'meteor' | 'bullet' | 'fist';
+  skillSource?: 'fruit' | 'melee' | 'sword' | 'gun';
+}
+
+interface ActiveAoe {
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  secondaryColor: string;
+  life: number;
+  maxLife: number;
+  fromPlayer: boolean;
+  damage: number;
+  hitDone: boolean;
+  kind: 'ring' | 'pillar' | 'lava' | 'ice' | 'slash' | 'telegraph' | 'domain';
+  stunSec?: number;
+  burnSec?: number;
+  knockback?: number;
+  skillSource?: 'fruit' | 'melee' | 'sword' | 'gun';
+}
+
+interface EnemyEntity {
+  uid: string;
+  type: EnemyTypeDef;
+  spawnX: number;
+  spawnY: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  facing: number;
+  walkPhase: number;
+  attackCooldown: number;
+  windupTimer: number;
+  windupDuration: number;
+  windupTargetX: number;
+  windupTargetY: number;
+  stunTimer: number;
+  burnTimer: number;
+  burnTickTimer: number;
+  burnDmg: number;
+  hitFlash: number;
+  dead: boolean;
+  koTimer: number;
+  respawnTimer: number;
+  hasToken: boolean;
+}
+
+interface ChestState {
+  id: string;
+  islandId: string;
+  x: number;
+  y: number;
+  reward: number;
+  respawnTimer: number;
+}
+
+interface GroundFruitDrop {
+  id: string;
+  fruitId: string;
+  x: number;
+  y: number;
+  bobPhase: number;
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onStateChange: (state: GameScreenState) => void;
+  onOpenModal: (modal: ActiveModal) => void;
+  onGachaResult: (fruit: FruitDef) => void;
+}
+
+const PARTICLE_POOL_SIZE = 440;
+const MAX_ATTACK_TOKENS = 3;
+
+export class GameEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private callbacks: EngineCallbacks;
+  private rafId = 0;
+  private lastTs = 0;
+  private worldTime = 0;
+  private resizeObserver: ResizeObserver | null = null;
+  private viewW = 1280;
+  private viewH = 720;
+
+  private screenState: GameScreenState = 'title';
+  private save: PlayerSaveData;
+  private stock: FruitStockState;
+  private gachaCooldownEndMs = 0;
+
+  // Player live physics state
+  private hp = 150;
+  private maxHp = 150;
+  private ghostHp = 150;
+  private energy = 150;
+  private maxEnergy = 150;
+  private fury = 100;
+  private maxFury = 100;
+  private px = 2800;
+  private py = 4180;
+  private pvx = 0;
+  private pvy = 0;
+  private pFacing = 0;
+  private walkPhase = 0;
+  private jumpZ = 0;
+  private jumpVz = 0;
+  private airJumpsLeft = 0;
+  private squashX = 1;
+  private squashY = 1;
+  private attackAnim = 0;
+  private hitFlash = 0;
+  private dashTimer = 0;
+  private dashDirX = 1;
+  private dashDirY = 0;
+  private drownSoundTimer = 0;
+  private inBoat = false;
+  private boatX = 0;
+  private boatY = 0;
+  private boatAngle = -Math.PI / 2;
+  private hasBoatOwned = false;
+  private isFlying = false;
+  private isTransformed = false;
+  private isInvisible = false;
+  private invisTimer = 0;
+  private instinctDodgesLeft = 4;
+  private instinctRechargeTimer = 0;
+  private autoAttackCd = 0;
+  private skillCooldowns: Record<string, number> = {};
+  private skillCooldownMax: Record<string, number> = {};
+  private fruitDropTimer = 45;
+  private lavaTrailTimer = 0;
+
+  // Camera & Juice
+  private camX = 2800;
+  private camY = 4180;
+  private shakeTrauma = 0;
+  private hitstopTimer = 0;
+  private toast: string | null = null;
+  private toastTimer = 0;
+  private hudEmitTimer = 0;
+  private saveTimer = 0;
+
+  // Entities & pools
+  private enemies: EnemyEntity[] = [];
+  private chests: ChestState[] = [];
+  private fruitDrops: GroundFruitDrop[] = [];
+  private projectiles: Projectile[] = [];
+  private aoes: ActiveAoe[] = [];
+  private texts: FloatingText[] = [];
+  private particles: Particle[] = [];
+  private particleCursor = 0;
+
+  // Input state
+  private keysHeld = new Set<string>();
+  private mouseDown = false;
+  private mouseScreenX = 640;
+  private mouseScreenY = 360;
+  private modalOpen = false;
+  private modalActiveType: ActiveModal = null;
+
+  constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
+    this.canvas = canvas;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not initialize 2D canvas context');
+    this.ctx = context;
+    this.callbacks = callbacks;
+
+    this.save = createNewSave('pirate');
+    this.stock = this.loadOrCreateStock();
+
+    // Initialize particle ring buffer once (zero GC per frame)
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        life: 0,
+        maxLife: 1,
+        size: 4,
+        color: '#fff',
+        alpha: 1,
+        kind: 'circle',
+      });
+    }
+
+    this.initWorldEntities();
+    this.syncPlayerDerivedStats(true);
+    this.setupResize();
+    this.bindInputs();
+    this.lastTs = performance.now();
+    this.emitHud();
+    this.loop(this.lastTs);
+  }
+
+  private loadOrCreateStock(): FruitStockState {
+    try {
+      const raw = localStorage.getItem(STOCK_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as FruitStockState;
+        if (parsed && typeof parsed.refreshAtMs === 'number' && parsed.refreshAtMs > Date.now() && Array.isArray(parsed.fruitIds) && parsed.fruitIds.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const fresh = generateFruitStock(Date.now());
+    try {
+      localStorage.setItem(STOCK_STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // ignore
+    }
+    return fresh;
+  }
+
+  public hasSavedGame(): boolean {
+    try {
+      return Boolean(parseSaveData(localStorage.getItem(SAVE_STORAGE_KEY)));
+    } catch {
+      return false;
+    }
+  }
+
+  public startNewGame(faction: Faction) {
+    sound.unlock();
+    this.save = createNewSave(faction);
+    this.px = this.save.x;
+    this.py = this.save.y;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.inBoat = false;
+    this.hasBoatOwned = false;
+    this.isFlying = false;
+    this.isTransformed = false;
+    this.isInvisible = false;
+    this.fury = 100;
+    this.skillCooldowns = {};
+    this.skillCooldownMax = {};
+    this.projectiles = [];
+    this.aoes = [];
+    this.texts = [];
+    this.syncPlayerDerivedStats(true);
+    this.initWorldEntities();
+    this.saveGame(false);
+    this.setScreenState('playing');
+    this.showToast(`Chào mừng ${faction === 'pirate' ? 'Hải Tặc' : 'Hải Quân'}! Lại gần NPC [E] để nhận nhiệm vụ hoặc mua đồ.`);
+  }
+
+  public continueGame() {
+    sound.unlock();
+    try {
+      const parsed = parseSaveData(localStorage.getItem(SAVE_STORAGE_KEY));
+      if (parsed) {
+        this.save = parsed;
+      }
+    } catch {
+      // fallback to current
+    }
+    this.px = this.save.x;
+    this.py = this.save.y;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.inBoat = false;
+    this.isFlying = false;
+    this.isTransformed = false;
+    this.isInvisible = false;
+    this.syncPlayerDerivedStats(true);
+    this.setScreenState('playing');
+    this.showToast(`Đã tải lại hành trình Lv.${this.save.level}!`);
+  }
+
+  public setScreenState(next: GameScreenState) {
+    this.screenState = next;
+    if (typeof document !== 'undefined') {
+      document.body.dataset.state = next;
+    }
+    if (next === 'playing') {
+      this.keysHeld.clear();
+      this.mouseDown = false;
+      this.canvas.focus?.();
+    }
+    this.callbacks.onStateChange(next);
+    this.emitHud();
+  }
+
+  public setModalOpen(modal: ActiveModal) {
+    this.modalActiveType = modal;
+    this.modalOpen = modal !== null;
+    if (this.modalOpen) {
+      this.keysHeld.clear();
+      this.mouseDown = false;
+    }
+  }
+
+  public saveGame(notify = true) {
+    this.save.x = Math.round(this.px);
+    this.save.y = Math.round(this.py);
+    try {
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
+      if (notify) this.showToast('Đã lưu game vào trình duyệt!');
+    } catch {
+      if (notify) this.showToast('Không thể lưu game.');
+    }
+  }
+
+  public toggleMute(): boolean {
+    sound.muted = !sound.muted;
+    this.emitHud();
+    return sound.muted;
+  }
+
+  public respawnPlayer() {
+    const island = getIslandById(this.save.respawnIslandId);
+    this.px = island.x;
+    this.py = island.id === 'starter' ? island.y - 120 : island.y + 80;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.inBoat = false;
+    this.isFlying = false;
+    this.isTransformed = false;
+    this.isInvisible = false;
+    this.syncPlayerDerivedStats(true);
+    this.setScreenState('playing');
+    this.showToast(`Đã hồi sinh tại ${island.viName}!`);
+  }
+
+  private initWorldEntities() {
+    this.enemies = [];
+    this.chests = [];
+    this.fruitDrops = [];
+
+    for (const type of ENEMY_TYPES) {
+      const island = getIslandById(type.islandId);
+      const count = type.isBoss ? 1 : type.id === 'bandit' ? 5 : 4;
+      for (let i = 0; i < count; i++) {
+        // Place Starter Island bandits strictly on the southern combat arc away from the northern NPC plaza
+        let sx = island.x;
+        let sy = island.y;
+        if (type.islandId === 'starter') {
+          const arcAngle = Math.PI * 0.22 + (Math.PI * 0.56 * i) / Math.max(1, count - 1);
+          const dist = island.radius * (i % 2 === 0 ? 0.58 : 0.72);
+          sx = island.x + Math.cos(arcAngle) * dist;
+          sy = island.y + Math.sin(arcAngle) * dist;
+        } else {
+          const angle = (Math.PI * 2 * i) / count + (type.isBoss ? -Math.PI / 2 : 0.4);
+          const dist = type.isBoss ? island.radius * 0.42 : island.radius * (0.5 + (i % 2) * 0.16);
+          sx = island.x + Math.cos(angle) * dist;
+          sy = island.y + Math.sin(angle) * dist;
+        }
+        this.enemies.push({
+          uid: `${type.id}_${i}`,
+          type,
+          spawnX: sx,
+          spawnY: sy,
+          x: sx,
+          y: sy,
+          vx: 0,
+          vy: 0,
+          hp: type.maxHp,
+          maxHp: type.maxHp,
+          facing: 0,
+          walkPhase: i * 1.3,
+          attackCooldown: 1 + Math.random(),
+          windupTimer: 0,
+          windupDuration: 0,
+          windupTargetX: sx,
+          windupTargetY: sy,
+          stunTimer: 0,
+          burnTimer: 0,
+          burnTickTimer: 0,
+          burnDmg: 0,
+          hitFlash: 0,
+          dead: false,
+          koTimer: 0,
+          respawnTimer: 0,
+          hasToken: false,
+        });
+      }
+    }
+
+    // Treasure chests on every island
+    for (const isl of ISLANDS) {
+      isl.props.forEach((prop, idx) => {
+        if (prop.kind === 'chest') {
+          const avgLv = (isl.levelRange[0] + isl.levelRange[1]) / 2;
+          const reward = Math.round(350 + avgLv * 45);
+          this.chests.push({
+            id: `chest_${isl.id}_${idx}`,
+            islandId: isl.id,
+            x: isl.x + prop.x,
+            y: isl.y + prop.y,
+            reward,
+            respawnTimer: 0,
+          });
+        }
+      });
+    }
+
+    // Spawn 1 starter wild fruit under a tree on Jungle so explorers find a surprise
+    const jungle = getIslandById('jungle');
+    this.fruitDrops.push({
+      id: `drop_init_1`,
+      fruitId: 'smoke',
+      x: jungle.x - 205,
+      y: jungle.y - 105,
+      bobPhase: 0,
+    });
+  }
+
+  private syncPlayerDerivedStats(fullHeal = false) {
+    this.maxHp = computeMaxHp(this.save.stats, this.save.level);
+    this.maxEnergy = computeMaxEnergy(this.save.stats, this.save.level);
+    if (fullHeal) {
+      this.hp = this.maxHp;
+      this.ghostHp = this.maxHp;
+      this.energy = this.maxEnergy;
+    } else {
+      this.hp = Math.min(this.hp, this.maxHp);
+      this.energy = Math.min(this.energy, this.maxEnergy);
+    }
+  }
+
+  private setupResize() {
+    const updateSize = () => {
+      const rect = this.canvas.parentElement?.getBoundingClientRect();
+      const w = Math.max(320, Math.floor(rect?.width ?? window.innerWidth));
+      const h = Math.max(240, Math.floor(rect?.height ?? window.innerHeight));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.viewW = w;
+      this.viewH = h;
+      this.canvas.width = Math.floor(w * dpr);
+      this.canvas.height = Math.floor(h * dpr);
+      this.canvas.style.width = `${w}px`;
+      this.canvas.style.height = `${h}px`;
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    updateSize();
+    this.resizeObserver = new ResizeObserver(updateSize);
+    if (this.canvas.parentElement) {
+      this.resizeObserver.observe(this.canvas.parentElement);
+    }
+  }
+
+  private screenToWorld(clientX: number, clientY: number) {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    return {
+      x: this.camX + (sx - this.viewW / 2),
+      y: this.camY + (sy - this.viewH / 2),
+    };
+  }
+
+  private bindInputs() {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const code = e.code;
+      const key = e.key.toLowerCase();
+
+      if (this.screenState === 'title') {
+        if (code === 'Enter' || code === 'Space') {
+          e.preventDefault();
+          this.startNewGame(this.save.faction);
+        }
+        return;
+      }
+
+      if (code === 'Escape' || (key === 'p' && !this.modalOpen)) {
+        e.preventDefault();
+        if (this.modalOpen) {
+          this.callbacks.onOpenModal(null);
+          return;
+        }
+        if (this.screenState === 'playing') {
+          this.setScreenState('paused');
+        } else if (this.screenState === 'paused') {
+          this.setScreenState('playing');
+        }
+        return;
+      }
+
+      if (this.screenState !== 'playing') return;
+
+      // Utility panels
+      if (!e.repeat) {
+        if (key === 'm') {
+          this.callbacks.onOpenModal(this.modalActiveType?.type === 'stats' ? null : { type: 'stats' });
+          return;
+        }
+        if (key === 'i') {
+          this.callbacks.onOpenModal(this.modalActiveType?.type === 'inventory' ? null : { type: 'inventory' });
+          return;
+        }
+        if (key === 'n' || code === 'Tab') {
+          e.preventDefault();
+          this.callbacks.onOpenModal(this.modalActiveType?.type === 'map' ? null : { type: 'map' });
+          return;
+        }
+      }
+
+      if (this.modalOpen) return;
+
+      this.keysHeld.add(key);
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) {
+        e.preventDefault();
+      }
+
+      if (e.repeat) return;
+
+      if (code === 'Space') this.triggerJump();
+      else if (key === 'q') this.triggerDash();
+      else if (key === 'b') this.toggleBoat();
+      else if (key === 'j') this.toggleAura();
+      else if (key === 'e') this.handleInteractOrInstinct();
+      else if (key === '1') this.selectWeaponSlot(1);
+      else if (key === '2') this.selectWeaponSlot(2);
+      else if (key === '3') this.selectWeaponSlot(3);
+      else if (key === '4') this.selectWeaponSlot(4);
+      else if (key === 'z') this.triggerSkill('Z');
+      else if (key === 'x') this.triggerSkill('X');
+      else if (key === 'c') this.triggerSkill('C');
+      else if (key === 'v') this.triggerSkill('V');
+      else if (key === 'f') this.triggerSkill('F');
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keysHeld.delete(e.key.toLowerCase());
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const rect = this.canvas.getBoundingClientRect();
+      this.mouseScreenX = e.clientX - rect.left;
+      this.mouseScreenY = e.clientY - rect.top;
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || this.screenState !== 'playing' || this.modalOpen) return;
+      sound.unlock();
+      this.mouseDown = true;
+      const rect = this.canvas.getBoundingClientRect();
+      this.mouseScreenX = e.clientX - rect.left;
+      this.mouseScreenY = e.clientY - rect.top;
+      this.triggerPrimaryAttack();
+    };
+
+    const onMouseUp = () => {
+      this.mouseDown = false;
+    };
+
+    const onBlur = () => {
+      this.keysHeld.clear();
+      this.mouseDown = false;
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onBlur);
+    this.canvas.addEventListener('mousemove', onMouseMove);
+    this.canvas.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+
+    this.cleanupListeners = () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onBlur);
+      this.canvas.removeEventListener('mousemove', onMouseMove);
+      this.canvas.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }
+
+  private cleanupListeners: () => void = () => {};
+
+  public destroy() {
+    cancelAnimationFrame(this.rafId);
+    this.resizeObserver?.disconnect();
+    this.cleanupListeners();
+  }
+
+  // --- PUBLIC UI ACTIONS ---
+
+  public selectWeaponSlot(slot: WeaponSlot) {
+    if (slot === 2 && !this.save.swordId) {
+      this.showToast('Bạn chưa sở hữu Kiếm! Hãy mua tại Thợ Rèn Kiếm.');
+      return;
+    }
+    if (slot === 3 && !this.save.gunId) {
+      this.showToast('Bạn chưa sở hữu Súng! Hãy mua tại Thợ Súng.');
+      return;
+    }
+    if (slot === 4 && !this.save.fruitId) {
+      this.showToast('Bạn chưa ăn Trái Ác Quỷ! Mua tại Blox Fruit Dealer hoặc Random Gacha.');
+      return;
+    }
+    this.save.equippedSlot = slot;
+    this.emitHud();
+  }
+
+  public addStatPoints(stat: keyof PlayerSaveData['stats'], amount: number) {
+    const spend = Math.min(amount, this.save.statPoints);
+    if (spend <= 0) return;
+    this.save.stats[stat] += spend;
+    this.save.statPoints -= spend;
+    this.syncPlayerDerivedStats(false);
+    if (stat === 'defense') this.hp = Math.min(this.maxHp, this.hp + spend * 22);
+    if (stat === 'melee') this.energy = Math.min(this.maxEnergy, this.energy + spend * 18);
+    sound.playCoin();
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public resetStats() {
+    const totalSpent =
+      this.save.stats.melee +
+      this.save.stats.defense +
+      this.save.stats.sword +
+      this.save.stats.gun +
+      this.save.stats.fruit -
+      5;
+    if (totalSpent <= 0) return;
+    this.save.stats = { melee: 1, defense: 1, sword: 1, gun: 1, fruit: 1 };
+    this.save.statPoints += totalSpent;
+    this.syncPlayerDerivedStats(true);
+    this.showToast('Đã hoàn lại toàn bộ điểm chỉ số!');
+    this.emitHud();
+  }
+
+  public acceptQuest(questId: string) {
+    const q = getQuestById(questId);
+    if (!q) return;
+    if (this.save.level < q.minLevel) {
+      this.showToast(`Cần đạt cấp ${q.minLevel} để nhận nhiệm vụ này!`);
+      return;
+    }
+    this.save.activeQuest = { questId: q.id, progress: 0, requiredCount: q.requiredCount };
+    sound.playCoin();
+    this.showToast(`Đã nhận nhiệm vụ: ${q.title}`);
+    this.callbacks.onOpenModal(null);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public buyFruitFromShop(fruitId: string) {
+    const fruit = getFruitById(fruitId);
+    if (!fruit) return;
+    if (!this.stock.fruitIds.includes(fruitId)) {
+      this.showToast('Trái này hiện chưa có trong kho shop!');
+      return;
+    }
+    if (this.save.beli < fruit.price) {
+      this.showToast(`Không đủ Beli! Cần $${formatBeli(fruit.price)}.`);
+      return;
+    }
+    this.save.beli -= fruit.price;
+    this.equipFruit(fruitId);
+    sound.playGacha();
+    this.showToast(`Đã mua và ăn trái ${fruit.name} (${fruit.viName})!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public refreshStockIfNeeded() {
+    if (Date.now() >= this.stock.refreshAtMs) {
+      this.stock = generateFruitStock(Date.now());
+      try {
+        localStorage.setItem(STOCK_STORAGE_KEY, JSON.stringify(this.stock));
+      } catch {
+        // ignore
+      }
+      this.emitHud();
+    }
+  }
+
+  public rollGacha() {
+    if (Date.now() < this.gachaCooldownEndMs) {
+      this.showToast('Đang hồi lượt quay Gacha, vui lòng đợi vài giây!');
+      return;
+    }
+    const cost = getGachaCost(this.save.level);
+    if (this.save.beli < cost) {
+      this.showToast(`Không đủ Beli! Cần $${formatBeli(cost)} để Random.`);
+      return;
+    }
+    this.save.beli -= cost;
+    this.gachaCooldownEndMs = Date.now() + 2500;
+    const fruit = rollGachaFruit();
+    if (!this.save.storedFruits.includes(fruit.id)) {
+      this.save.storedFruits.push(fruit.id);
+    }
+    sound.playGacha();
+    this.callbacks.onGachaResult(fruit);
+    this.showToast(`Bạn quay trúng trái ${fruit.name} (${fruit.viName})!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public equipFruit(fruitId: string) {
+    const fruit = getFruitById(fruitId);
+    if (!fruit) return;
+    if (this.save.fruitId && this.save.fruitId !== fruitId && !this.save.storedFruits.includes(this.save.fruitId)) {
+      this.save.storedFruits.push(this.save.fruitId);
+    }
+    this.save.storedFruits = this.save.storedFruits.filter((f) => f !== fruitId);
+    this.save.fruitId = fruitId;
+    this.save.mastery[fruitId] = this.save.mastery[fruitId] ?? 1;
+    this.save.equippedSlot = 4;
+    this.isTransformed = false;
+    this.isFlying = false;
+    this.fury = 100;
+    sound.playLevelUp();
+    this.showToast(`Đã ăn trái ${fruit.name} (${fruit.viName})! Nhấn [4] & Z/X/C/V/F để dùng chiêu.`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public removeFruit() {
+    if (!this.save.fruitId) {
+      this.showToast('Bạn hiện không có Trái Ác Quỷ nào.');
+      return;
+    }
+    if (this.save.beli < 50000) {
+      this.showToast('Cần $50,000 Beli để xóa Trái Ác Quỷ.');
+      return;
+    }
+    this.save.beli -= 50000;
+    this.save.fruitId = null;
+    this.isTransformed = false;
+    this.isFlying = false;
+    if (this.save.equippedSlot === 4) this.save.equippedSlot = 1;
+    sound.playHit(true);
+    this.showToast('Đã xóa Trái Ác Quỷ! Giờ bạn có thể bơi an toàn dưới nước.');
+    this.callbacks.onOpenModal(null);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public buySword(swordId: string) {
+    const sword = getSwordById(swordId);
+    if (!sword) return;
+    if (this.save.unlockedSwords.includes(swordId)) {
+      this.save.swordId = swordId;
+      this.save.equippedSlot = 2;
+      this.showToast(`Đã trang bị ${sword.name}!`);
+      this.emitHud();
+      return;
+    }
+    if (this.save.beli < sword.price) {
+      this.showToast(`Không đủ Beli! Cần $${formatBeli(sword.price)}.`);
+      return;
+    }
+    this.save.beli -= sword.price;
+    this.save.unlockedSwords.push(swordId);
+    this.save.swordId = swordId;
+    this.save.mastery[swordId] = this.save.mastery[swordId] ?? 1;
+    this.save.equippedSlot = 2;
+    sound.playCoin();
+    this.showToast(`Đã mua và trang bị ${sword.name}!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public buyGun(gunId: string) {
+    const gun = getGunById(gunId);
+    if (!gun) return;
+    if (this.save.unlockedGuns.includes(gunId)) {
+      this.save.gunId = gunId;
+      this.save.equippedSlot = 3;
+      this.showToast(`Đã trang bị ${gun.name}!`);
+      this.emitHud();
+      return;
+    }
+    if (this.save.beli < gun.price) {
+      this.showToast(`Không đủ Beli! Cần $${formatBeli(gun.price)}.`);
+      return;
+    }
+    this.save.beli -= gun.price;
+    this.save.unlockedGuns.push(gunId);
+    this.save.gunId = gunId;
+    this.save.equippedSlot = 3;
+    sound.playCoin();
+    this.showToast(`Đã mua và trang bị ${gun.name}!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public buyMelee(meleeId: MeleeDef['id']) {
+    const melee = getMeleeById(meleeId);
+    if (this.save.unlockedMelees.includes(meleeId)) {
+      this.save.meleeId = meleeId;
+      this.save.equippedSlot = 1;
+      this.showToast(`Đã chuyển sang võ ${melee.name}!`);
+      this.emitHud();
+      return;
+    }
+    if (this.save.beli < melee.price) {
+      this.showToast(`Không đủ Beli! Cần $${formatBeli(melee.price)}.`);
+      return;
+    }
+    this.save.beli -= melee.price;
+    this.save.unlockedMelees.push(meleeId);
+    this.save.meleeId = meleeId;
+    this.save.mastery[meleeId] = this.save.mastery[meleeId] ?? 1;
+    this.save.equippedSlot = 1;
+    sound.playLevelUp();
+    this.showToast(`Đã học võ ${melee.name} (${melee.viName})!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public unlockSecretsAdvancedCombat() {
+    if (this.save.level < 295) {
+      this.showToast('Cần đạt cấp 295+ để nhận Advanced Combat!');
+      return;
+    }
+    this.save.secretsSolved = true;
+    if (!this.save.unlockedMelees.includes('advanced_combat')) {
+      this.save.unlockedMelees.push('advanced_combat');
+    }
+    this.save.meleeId = 'advanced_combat';
+    this.save.mastery.advanced_combat = this.save.mastery.advanced_combat ?? 1;
+    this.save.equippedSlot = 1;
+    sound.playLevelUp();
+    this.showToast('Đã giải bí mật Sea 1 và mở khóa Advanced Combat!');
+    this.callbacks.onOpenModal(null);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public buyHaki(kind: 'airJump' | 'aura' | 'instinct') {
+    const cost = HAKI_COSTS[kind];
+    if ((kind === 'airJump' && this.save.hasAirJump) || (kind === 'aura' && this.save.hasAura) || (kind === 'instinct' && this.save.hasInstinct)) {
+      this.showToast('Bạn đã học kỹ năng này rồi!');
+      return;
+    }
+    if (this.save.beli < cost) {
+      this.showToast(`Không đủ Beli! Cần $${formatBeli(cost)}.`);
+      return;
+    }
+    this.save.beli -= cost;
+    if (kind === 'airJump') {
+      this.save.hasAirJump = true;
+      this.showToast('Đã học Air Jump (Nhảy liên hoàn trên không)!');
+    } else if (kind === 'aura') {
+      this.save.hasAura = true;
+      this.save.auraOn = true;
+      this.showToast('Đã học Aura / Haki Vũ Trang (Phím J, +20% sát thương)!');
+    } else {
+      this.save.hasInstinct = true;
+      this.save.instinctOn = true;
+      this.instinctDodgesLeft = 4;
+      this.showToast('Đã học Instinct / Haki Quan Sát (Phím E, né đòn tự động)!');
+    }
+    sound.playLevelUp();
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public setRespawnIsland(islandId: string) {
+    this.save.respawnIslandId = islandId;
+    sound.playCoin();
+    this.showToast(`Đã đặt điểm hồi sinh tại ${getIslandById(islandId).viName}!`);
+    this.callbacks.onOpenModal(null);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public warpToIsland(islandId: string) {
+    const isl = getIslandById(islandId);
+    this.spawnBurst(this.px, this.py, '#818cf8', 22, 220, 'ring');
+    this.px = isl.x;
+    this.py = isl.y + 80;
+    this.inBoat = false;
+    this.isFlying = false;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.spawnBurst(this.px, this.py, '#38bdf8', 26, 250, 'circle');
+    sound.playSkill('portal');
+    this.callbacks.onOpenModal(null);
+    this.showToast(`World Warp: Đã dịch chuyển đến ${isl.viName}!`);
+    this.emitHud();
+  }
+
+  public toggleAura() {
+    if (!this.save.hasAura) {
+      this.showToast('Bạn chưa học Haki Vũ Trang! Mua tại Ability Teacher (Làng Băng Giá).');
+      return;
+    }
+    this.save.auraOn = !this.save.auraOn;
+    sound.playSkill('heavy');
+    this.spawnBurst(this.px, this.py, '#1e293b', 14, 140, 'square');
+    this.showToast(this.save.auraOn ? 'Haki Vũ Trang: BẬT (+20% sát thương)' : 'Haki Vũ Trang: TẮT');
+    this.emitHud();
+  }
+
+  public toggleBoat() {
+    if (this.inBoat) {
+      // Disembark to nearest land if close, otherwise stay at water surface
+      const land = findIslandAtPoint(this.px, this.py, 75);
+      if (land) {
+        const ang = Math.atan2(this.py - land.y, this.px - land.x);
+        this.px = land.x + Math.cos(ang) * (land.radius - 30);
+        this.py = land.y + Math.sin(ang) * (land.radius - 30);
+      }
+      this.inBoat = false;
+      this.showToast('Đã rời thuyền.');
+      this.emitHud();
+      return;
+    }
+
+    // Must be near water or in water to summon boat
+    const nearestIsland = findIslandAtPoint(this.px, this.py, 55);
+    let spawnX = this.px;
+    let spawnY = this.py;
+
+    if (nearestIsland) {
+      // Push boat out into the ocean beside the island
+      const ang = Math.atan2(this.py - nearestIsland.y, this.px - nearestIsland.x);
+      const rx = nearestIsland.shape === 'oval' ? nearestIsland.radius * 1.12 : nearestIsland.radius;
+      const pushDist = rx + 65;
+      const distFromCenter = Math.hypot(this.px - nearestIsland.x, this.py - nearestIsland.y);
+      if (distFromCenter < rx * 0.45) {
+        this.showToast('Hãy ra sát bờ biển để gọi Thuyền Gỗ [B]!');
+        return;
+      }
+      spawnX = nearestIsland.x + Math.cos(ang) * pushDist;
+      spawnY = nearestIsland.y + Math.sin(ang) * pushDist;
+    }
+
+    if (!canMoveBoatTo(spawnX, spawnY, WORLD_SIZE)) {
+      this.showToast('Thuyền chỉ chạy được ngoài biển! Hãy ra sát bờ.');
+      return;
+    }
+
+    if (!this.hasBoatOwned) {
+      const cost = getBoatCost(this.save.faction);
+      if (this.save.beli < cost) {
+        this.showToast(`Cần $${formatBeli(cost)} Beli để đóng thuyền!`);
+        return;
+      }
+      this.save.beli -= cost;
+      this.hasBoatOwned = true;
+      this.showToast(`Đã mua Thuyền (${this.save.faction === 'marine' ? 'Hải Quân ưu đãi' : 'Hải Tặc'}) với giá $${formatBeli(cost)}!`);
+    } else {
+      this.showToast('Đã triệu hồi Thuyền Gỗ! Chỉ có thể đi trên biển.');
+    }
+
+    this.boatX = spawnX;
+    this.boatY = spawnY;
+    this.px = spawnX;
+    this.py = spawnY;
+    this.inBoat = true;
+    this.isFlying = false;
+    sound.playSkill('water');
+    this.spawnBurst(spawnX, spawnY, '#e0f2fe', 16, 130, 'circle');
+    this.emitHud();
+  }
+
+  public triggerJump() {
+    if (this.inBoat || this.isFlying) return;
+    if (this.jumpZ <= 0.5) {
+      this.jumpVz = 290;
+      this.airJumpsLeft = this.save.hasAirJump ? 4 : 0;
+      this.squashX = 0.85;
+      this.squashY = 1.18;
+      sound.playPunch(0.15);
+      this.spawnBurst(this.px, this.py + 10, '#f8fafc', 5, 70, 'circle');
+    } else if (this.airJumpsLeft > 0 && this.energy >= 12) {
+      this.energy -= 12;
+      this.jumpVz = 265;
+      this.airJumpsLeft -= 1;
+      this.squashX = 0.86;
+      this.squashY = 1.16;
+      this.spawnBurst(this.px, this.py + 8, '#e0f2fe', 8, 95, 'ring');
+      sound.playPunch(0.2);
+    }
+  }
+
+  private triggerDash() {
+    if (this.dashTimer > 0 || (this.skillCooldowns.Q ?? 0) > 0) return;
+    if (this.energy < 15) {
+      this.showToast('Không đủ Energy để lướt (Q)!');
+      return;
+    }
+    this.energy -= 15;
+    this.skillCooldowns.Q = 1.1;
+    this.skillCooldownMax.Q = 1.1;
+    this.dashTimer = 0.2;
+    let dx = 0;
+    let dy = 0;
+    if (this.keysHeld.has('w') || this.keysHeld.has('arrowup')) dy -= 1;
+    if (this.keysHeld.has('s') || this.keysHeld.has('arrowdown')) dy += 1;
+    if (this.keysHeld.has('a') || this.keysHeld.has('arrowleft')) dx -= 1;
+    if (this.keysHeld.has('d') || this.keysHeld.has('arrowright')) dx += 1;
+    if (dx === 0 && dy === 0) {
+      const worldMouse = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
+      dx = worldMouse.x - this.px;
+      dy = worldMouse.y - this.py;
+    }
+    const len = Math.hypot(dx, dy) || 1;
+    this.dashDirX = dx / len;
+    this.dashDirY = dy / len;
+    this.squashX = 1.24;
+    this.squashY = 0.82;
+    this.spawnBurst(this.px, this.py, '#ffffff', 9, 110, 'square');
+    sound.playSlash();
+  }
+
+  private findNearbyNpc(): NpcDef | null {
+    let best: NpcDef | null = null;
+    let bestD = 92;
+    for (const npc of NPCS) {
+      const d = Math.hypot(npc.x - this.px, npc.y - this.py);
+      if (d < bestD) {
+        bestD = d;
+        best = npc;
+      }
+    }
+    return best;
+  }
+
+  private findNearbyFruitDrop(): GroundFruitDrop | null {
+    for (const drop of this.fruitDrops) {
+      if (Math.hypot(drop.x - this.px, drop.y - this.py) < 64) return drop;
+    }
+    return null;
+  }
+
+  private findNearbyChest(): ChestState | null {
+    for (const c of this.chests) {
+      if (c.respawnTimer <= 0 && Math.hypot(c.x - this.px, c.y - this.py) < 68) return c;
+    }
+    return null;
+  }
+
+  public handleInteractOrInstinct() {
+    // Priority 1: Ground Devil Fruit drop
+    const drop = this.findNearbyFruitDrop();
+    if (drop) {
+      this.fruitDrops = this.fruitDrops.filter((d) => d.id !== drop.id);
+      if (!this.save.storedFruits.includes(drop.fruitId)) {
+        this.save.storedFruits.push(drop.fruitId);
+      }
+      const fruit = getFruitById(drop.fruitId);
+      sound.playGacha();
+      this.showToast(`Đã nhặt được trái ${fruit?.name} (${fruit?.viName}) vào Túi đồ [I]!`);
+      this.saveGame(false);
+      this.emitHud();
+      return;
+    }
+
+    // Priority 2: Treasure chest
+    const chest = this.findNearbyChest();
+    if (chest) {
+      chest.respawnTimer = 45;
+      this.save.beli += chest.reward;
+      sound.playCoin();
+      this.spawnFloatingText(chest.x, chest.y - 24, `+$${formatBeli(chest.reward)}`, '#facc15', 18);
+      this.spawnBurst(chest.x, chest.y, '#fbbf24', 18, 160, 'spark');
+      this.showToast(`Mở rương kho báu nhận $${formatBeli(chest.reward)} Beli!`);
+      this.saveGame(false);
+      this.emitHud();
+      return;
+    }
+
+    // Priority 3: Nearby NPC
+    const npc = this.findNearbyNpc();
+    if (npc) {
+      if (npc.kind === 'quest') this.callbacks.onOpenModal({ type: 'quest', npcId: npc.id, islandId: npc.islandId });
+      else if (npc.kind === 'fruit_dealer') {
+        this.refreshStockIfNeeded();
+        this.callbacks.onOpenModal({ type: 'fruit_dealer', npcId: npc.id });
+      } else if (npc.kind === 'fruit_gacha') this.callbacks.onOpenModal({ type: 'fruit_gacha', npcId: npc.id });
+      else if (npc.kind === 'sword_dealer') this.callbacks.onOpenModal({ type: 'sword_dealer', npcId: npc.id });
+      else if (npc.kind === 'gun_dealer') this.callbacks.onOpenModal({ type: 'gun_dealer', npcId: npc.id });
+      else if (npc.kind === 'melee_dark_step') this.callbacks.onOpenModal({ type: 'melee_teacher', npcId: npc.id, meleeId: 'dark_step' });
+      else if (npc.kind === 'melee_electric') this.callbacks.onOpenModal({ type: 'melee_teacher', npcId: npc.id, meleeId: 'electric' });
+      else if (npc.kind === 'melee_water_kung_fu') this.callbacks.onOpenModal({ type: 'melee_teacher', npcId: npc.id, meleeId: 'water_kung_fu' });
+      else if (npc.kind === 'haki_teacher') this.callbacks.onOpenModal({ type: 'haki_teacher', npcId: npc.id });
+      else if (npc.kind === 'secrets_master') this.callbacks.onOpenModal({ type: 'secrets_master', npcId: npc.id });
+      else if (npc.kind === 'remove_fruit') this.callbacks.onOpenModal({ type: 'remove_fruit', npcId: npc.id });
+      else if (npc.kind === 'respawn') this.callbacks.onOpenModal({ type: 'respawn_set', npcId: npc.id, islandId: npc.islandId });
+      return;
+    }
+
+    // Priority 4: Toggle Instinct (Haki Quan Sát)
+    if (this.save.hasInstinct) {
+      this.save.instinctOn = !this.save.instinctOn;
+      sound.playSkill('portal');
+      this.showToast(this.save.instinctOn ? 'Haki Quan Sát: BẬT (Né đòn tự động)' : 'Haki Quan Sát: TẮT');
+      this.emitHud();
+    } else {
+      this.showToast('Không có NPC ở gần. (Mua Haki Quan Sát tại Làng Băng Giá để dùng [E])');
+    }
+  }
+
+  public triggerPrimaryAttack() {
+    if (this.autoAttackCd > 0) return;
+    const worldMouse = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
+    this.pFacing = Math.atan2(worldMouse.y - this.py, worldMouse.x - this.px);
+    this.attackAnim = 0.22;
+
+    const slot = this.save.equippedSlot;
+    const rangeBoost = this.isTransformed && this.save.fruitId === 'buddha' ? 2.35 : 1;
+
+    if (slot === 3 && this.save.gunId) {
+      const gun = getGunById(this.save.gunId)!;
+      this.autoAttackCd = gun.cooldown;
+      const dmg = computeAttackDamage({
+        slot: 3,
+        stats: this.save.stats,
+        meleeId: this.save.meleeId,
+        swordId: this.save.swordId,
+        gunId: this.save.gunId,
+        fruitId: this.save.fruitId,
+        auraOn: this.save.auraOn,
+      });
+      this.projectiles.push({
+        fromPlayer: true,
+        x: this.px + Math.cos(this.pFacing) * 24,
+        y: this.py + Math.sin(this.pFacing) * 24,
+        vx: Math.cos(this.pFacing) * 760,
+        vy: Math.sin(this.pFacing) * 760,
+        radius: 7,
+        damage: dmg,
+        color: gun.color,
+        secondaryColor: '#fde047',
+        life: 0.7,
+        maxLife: 0.7,
+        explodeRadius: 0,
+        stunSec: 0,
+        burnSec: 0,
+        knockback: 110,
+        hitIds: new Set(),
+        kind: 'bullet',
+        skillSource: 'gun',
+      });
+      sound.playPunch(0.05);
+      return;
+    }
+
+    if (slot === 4 && this.save.fruitId) {
+      // M1 fruit attack (basic elemental tap)
+      const fruit = getFruitById(this.save.fruitId)!;
+      this.autoAttackCd = 0.36;
+      const dmg = computeAttackDamage({
+        slot: 4,
+        stats: this.save.stats,
+        meleeId: this.save.meleeId,
+        swordId: this.save.swordId,
+        gunId: this.save.gunId,
+        fruitId: this.save.fruitId,
+        auraOn: this.save.auraOn,
+        skillMult: 0.75,
+        transformed: this.isTransformed,
+      });
+      this.projectiles.push({
+        fromPlayer: true,
+        x: this.px + Math.cos(this.pFacing) * 26,
+        y: this.py + Math.sin(this.pFacing) * 26,
+        vx: Math.cos(this.pFacing) * 560,
+        vy: Math.sin(this.pFacing) * 560,
+        radius: this.isTransformed ? 22 : 13,
+        damage: dmg,
+        color: fruit.color,
+        secondaryColor: fruit.accentColor,
+        life: 0.65,
+        maxLife: 0.65,
+        explodeRadius: 42,
+        stunSec: 0,
+        burnSec: 0,
+        knockback: 130,
+        hitIds: new Set(),
+        kind: 'orb',
+        skillSource: 'fruit',
+      });
+      sound.playSlash();
+      return;
+    }
+
+    // Melee or Sword arc swing
+    const isSword = slot === 2 && this.save.swordId !== null;
+    const sword = isSword ? getSwordById(this.save.swordId) : null;
+    const range = (sword ? sword.range : 74) * rangeBoost;
+    this.autoAttackCd = isSword ? 0.3 : 0.28;
+
+    const dmg = computeAttackDamage({
+      slot: isSword ? 2 : 1,
+      stats: this.save.stats,
+      meleeId: this.save.meleeId,
+      swordId: this.save.swordId,
+      gunId: this.save.gunId,
+      fruitId: this.save.fruitId,
+      auraOn: this.save.auraOn,
+      transformed: this.isTransformed,
+    });
+
+    const sx = this.px + Math.cos(this.pFacing) * (range * 0.45);
+    const sy = this.py + Math.sin(this.pFacing) * (range * 0.45);
+
+    this.aoes.push({
+      x: sx,
+      y: sy,
+      radius: range * 0.72,
+      color: this.save.auraOn ? '#1e293b' : (sword ? sword.color : '#f8fafc'),
+      secondaryColor: this.isTransformed && this.save.fruitId === 'buddha' ? '#facc15' : '#38bdf8',
+      life: 0.16,
+      maxLife: 0.16,
+      fromPlayer: true,
+      damage: dmg,
+      hitDone: false,
+      kind: 'slash',
+      knockback: 145,
+      skillSource: isSword ? 'sword' : 'melee',
+    });
+
+    if (isSword) sound.playSlash();
+    else sound.playPunch();
+  }
+
+  public triggerSkill(key: SkillKey) {
+    const slot = this.save.equippedSlot;
+    if (slot === 4 && this.save.fruitId) {
+      const fruit = getFruitById(this.save.fruitId);
+      const skill = fruit?.skills.find((s) => s.key === key);
+      if (fruit && skill) this.executeFruitSkill(fruit, skill);
+      return;
+    }
+    if (slot === 2 && this.save.swordId) {
+      const sword = getSwordById(this.save.swordId);
+      const skill = sword?.skills.find((s) => s.key === key);
+      if (sword && skill) this.executeWeaponSkill(sword.id, 2, skill);
+      return;
+    }
+    if (slot === 1) {
+      const melee = getMeleeById(this.save.meleeId);
+      const skill = melee.skills.find((s) => s.key === key);
+      if (skill) this.executeWeaponSkill(melee.id, 1, skill);
+    }
+  }
+
+  private executeWeaponSkill(sourceId: string, slot: WeaponSlot, skill: MeleeSkillDef) {
+    const mastery = getMasteryForFruitOrMelee(this.save.mastery, sourceId);
+    if (mastery < skill.masteryReq) {
+      this.showToast(`Cần Mastery ${skill.masteryReq} để mở chiêu [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
+      return;
+    }
+    if ((this.skillCooldowns[skill.key] ?? 0) > 0) return;
+    if (this.energy < skill.energyCost) {
+      this.showToast('Không đủ Energy!');
+      return;
+    }
+    this.energy -= skill.energyCost;
+    this.skillCooldowns[skill.key] = skill.cooldown;
+    this.skillCooldownMax[skill.key] = skill.cooldown;
+
+    const worldMouse = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
+    this.pFacing = Math.atan2(worldMouse.y - this.py, worldMouse.x - this.px);
+    const dmg = computeAttackDamage({
+      slot,
+      stats: this.save.stats,
+      meleeId: this.save.meleeId,
+      swordId: this.save.swordId,
+      gunId: this.save.gunId,
+      fruitId: this.save.fruitId,
+      auraOn: this.save.auraOn,
+      skillMult: skill.damageMult,
+      transformed: this.isTransformed,
+    });
+    const rangeBoost = this.isTransformed && this.save.fruitId === 'buddha' ? 1.8 : 1;
+
+    if (skill.kind === 'dash_kick') {
+      this.px += Math.cos(this.pFacing) * Math.min(skill.range, 160);
+      this.py += Math.sin(this.pFacing) * Math.min(skill.range, 160);
+      this.aoes.push({
+        x: this.px, y: this.py, radius: skill.radius * rangeBoost, color: skill.color, secondaryColor: '#fff',
+        life: 0.25, maxLife: 0.25, fromPlayer: true, damage: dmg, hitDone: false, kind: 'ring', knockback: 260,
+        skillSource: slot === 2 ? 'sword' : 'melee',
+      });
+    } else if (skill.kind === 'beam') {
+      this.projectiles.push({
+        fromPlayer: true,
+        x: this.px + Math.cos(this.pFacing) * 26,
+        y: this.py + Math.sin(this.pFacing) * 26,
+        vx: Math.cos(this.pFacing) * 680,
+        vy: Math.sin(this.pFacing) * 680,
+        radius: 26 * rangeBoost,
+        damage: dmg,
+        color: skill.color,
+        secondaryColor: '#ffffff',
+        life: 0.6,
+        maxLife: 0.6,
+        explodeRadius: 60,
+        stunSec: 0.5,
+        burnSec: 0,
+        knockback: 280,
+        piercing: true,
+        hitIds: new Set(),
+        kind: 'beam_bolt',
+        skillSource: slot === 2 ? 'sword' : 'melee',
+      });
+    } else if (skill.kind === 'barrage') {
+      for (let i = -2; i <= 2; i++) {
+        const ang = this.pFacing + i * 0.16;
+        this.projectiles.push({
+          fromPlayer: true,
+          x: this.px + Math.cos(ang) * 20,
+          y: this.py + Math.sin(ang) * 20,
+          vx: Math.cos(ang) * 580,
+          vy: Math.sin(ang) * 580,
+          radius: 16,
+          damage: Math.round(dmg * 0.6),
+          color: skill.color,
+          secondaryColor: '#e0f2fe',
+          life: 0.55,
+          maxLife: 0.55,
+          explodeRadius: 48,
+          stunSec: 0.3,
+          burnSec: 0,
+          knockback: 180,
+          hitIds: new Set(),
+          kind: 'orb',
+          skillSource: slot === 2 ? 'sword' : 'melee',
+        });
+      }
+    } else {
+      this.aoes.push({
+        x: this.px + Math.cos(this.pFacing) * 40,
+        y: this.py + Math.sin(this.pFacing) * 40,
+        radius: skill.radius * rangeBoost,
+        color: skill.color,
+        secondaryColor: '#fff',
+        life: 0.34,
+        maxLife: 0.34,
+        fromPlayer: true,
+        damage: dmg,
+        hitDone: false,
+        kind: 'pillar',
+        knockback: 280,
+        skillSource: slot === 2 ? 'sword' : 'melee',
+      });
+    }
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.3);
+    sound.playSkill(slot === 2 ? 'light' : 'heavy');
+    this.emitHud();
+  }
+
+  private executeFruitSkill(fruit: FruitDef, skill: FruitSkillDef) {
+    const mastery = getMasteryForFruitOrMelee(this.save.mastery, fruit.id);
+    if (mastery < skill.masteryReq) {
+      this.showToast(`Cần Mastery ${skill.masteryReq} để mở [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
+      return;
+    }
+
+    // Flight / Donut toggle
+    if (skill.kind === 'flight' || skill.kind === 'donut') {
+      if (this.isFlying) {
+        this.isFlying = false;
+        this.showToast(`Đã tắt ${skill.name}`);
+      } else {
+        if (this.inBoat) this.inBoat = false;
+        this.isFlying = true;
+        this.showToast(`${skill.name}: BẬT! (${fruit.id === 'light' ? 'Bay siêu tốc' : 'Giữ hướng WASD / Chuột'})`);
+        sound.playSkill(fruit.id === 'light' ? 'light' : fruit.id === 'flame' ? 'fire' : 'portal');
+      }
+      this.emitHud();
+      return;
+    }
+
+    // World Warp (Portal C)
+    if (skill.kind === 'warp') {
+      if ((this.skillCooldowns[skill.key] ?? 0) > 0) return;
+      this.callbacks.onOpenModal({ type: 'warp' });
+      this.skillCooldowns[skill.key] = skill.cooldown;
+      this.skillCooldownMax[skill.key] = skill.cooldown;
+      return;
+    }
+
+    // Transform (Buddha Z / Kitsune V / Dragon V)
+    if (skill.kind === 'transform') {
+      if (this.isTransformed) {
+        this.isTransformed = false;
+        this.showToast(`Đã tắt biến hình ${fruit.viName}.`);
+        this.emitHud();
+        return;
+      }
+      if (fruit.hasFury && this.fury < 40) {
+        this.showToast('Cần ít nhất 40% thanh Nộ (Fury) để biến hình!');
+        return;
+      }
+      this.isTransformed = true;
+      this.inBoat = false;
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.65);
+      this.spawnBurst(this.px, this.py, fruit.color, 34, 280, 'ring');
+      sound.playSkill('heavy');
+      this.showToast(`BIẾN HÌNH ${fruit.name.toUpperCase()}! Tăng giáp & sức mạnh!`);
+      this.emitHud();
+      return;
+    }
+
+    // Parallel Escape (Portal X)
+    if (skill.kind === 'invis') {
+      if ((this.skillCooldowns[skill.key] ?? 0) > 0) return;
+      this.skillCooldowns[skill.key] = skill.cooldown;
+      this.skillCooldownMax[skill.key] = skill.cooldown;
+      this.isInvisible = true;
+      this.invisTimer = 3.5;
+      sound.playSkill('portal');
+      this.spawnBurst(this.px, this.py, '#818cf8', 18, 150, 'circle');
+      this.showToast('Parallel Escape: Tàng hình & bất tử 3.5s!');
+      this.emitHud();
+      return;
+    }
+
+    if ((this.skillCooldowns[skill.key] ?? 0) > 0) return;
+    if (this.energy < skill.energyCost) {
+      this.showToast('Không đủ Energy!');
+      return;
+    }
+    this.energy -= skill.energyCost;
+    this.skillCooldowns[skill.key] = skill.cooldown;
+    this.skillCooldownMax[skill.key] = skill.cooldown;
+
+    const worldMouse = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
+    this.pFacing = Math.atan2(worldMouse.y - this.py, worldMouse.x - this.px);
+    const dmg = computeAttackDamage({
+      slot: 4,
+      stats: this.save.stats,
+      meleeId: this.save.meleeId,
+      swordId: this.save.swordId,
+      gunId: this.save.gunId,
+      fruitId: this.save.fruitId,
+      auraOn: this.save.auraOn,
+      skillMult: skill.damageMult,
+      transformed: this.isTransformed,
+    });
+    const boost = this.isTransformed ? 1.4 : 1;
+
+    const soundEl =
+      fruit.id === 'flame' || fruit.id === 'magma' || fruit.id === 'dragon' ? 'fire' :
+      fruit.id === 'ice' ? 'ice' :
+      fruit.id === 'rumble' ? 'lightning' :
+      fruit.id === 'light' || fruit.id === 'buddha' ? 'light' :
+      fruit.id === 'portal' ? 'portal' : 'smoke';
+    sound.playSkill(skill.key === 'V' ? 'heavy' : soundEl);
+
+    if (skill.key === 'V') {
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.9);
+      this.hitstopTimer = 0.05;
+    } else {
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+    }
+
+    const dx = worldMouse.x - this.px;
+    const dy = worldMouse.y - this.py;
+    const dist = Math.min(Math.hypot(dx, dy), skill.range);
+    const tx = this.px + Math.cos(this.pFacing) * dist;
+    const ty = this.py + Math.sin(this.pFacing) * dist;
+
+    if (skill.kind === 'projectile' || skill.kind === 'pull') {
+      const speed = skill.key === 'V' ? 420 : 620;
+      const rad = skill.key === 'V' ? 44 * boost : 22 * boost;
+      this.projectiles.push({
+        fromPlayer: true,
+        x: this.px + Math.cos(this.pFacing) * 24,
+        y: this.py + Math.sin(this.pFacing) * 24,
+        vx: Math.cos(this.pFacing) * speed,
+        vy: Math.sin(this.pFacing) * speed,
+        radius: rad,
+        damage: dmg,
+        color: skill.color,
+        secondaryColor: skill.secondaryColor ?? '#fff',
+        life: 0.95,
+        maxLife: 0.95,
+        explodeRadius: skill.radius * boost,
+        stunSec: skill.stunSec ?? 0,
+        burnSec: skill.burnSec ?? 0,
+        knockback: skill.knockback ?? 250,
+        pullToPlayer: skill.kind === 'pull',
+        hitIds: new Set(),
+        kind: skill.key === 'V' ? 'meteor' : 'orb',
+        skillSource: 'fruit',
+      });
+    } else if (skill.kind === 'barrage') {
+      const count = skill.key === 'V' ? 10 : 5;
+      for (let i = 0; i < count; i++) {
+        if (skill.key === 'V' || fruit.id === 'light' || fruit.id === 'dragon') {
+          const ang = Math.random() * Math.PI * 2;
+          const r = Math.random() * (skill.radius * 0.7);
+          this.aoes.push({
+            x: tx + Math.cos(ang) * r,
+            y: ty + Math.sin(ang) * r,
+            radius: (skill.key === 'V' ? 88 : 54) * boost,
+            color: skill.color,
+            secondaryColor: skill.secondaryColor ?? '#fff',
+            life: 0.42 + i * 0.05,
+            maxLife: 0.42,
+            fromPlayer: true,
+            damage: Math.round(dmg * (skill.key === 'V' ? 0.38 : 0.55)),
+            hitDone: false,
+            kind: 'pillar',
+            stunSec: skill.stunSec,
+            burnSec: skill.burnSec,
+            knockback: 180,
+            skillSource: 'fruit',
+          });
+        } else {
+          const ang = this.pFacing + (i - (count - 1) / 2) * 0.14;
+          this.projectiles.push({
+            fromPlayer: true,
+            x: this.px + Math.cos(ang) * 20,
+            y: this.py + Math.sin(ang) * 20,
+            vx: Math.cos(ang) * 650,
+            vy: Math.sin(ang) * 650,
+            radius: 14 * boost,
+            damage: Math.round(dmg * 0.48),
+            color: skill.color,
+            secondaryColor: skill.secondaryColor ?? '#fff',
+            life: 0.7,
+            maxLife: 0.7,
+            explodeRadius: 48,
+            stunSec: skill.stunSec ?? 0,
+            burnSec: skill.burnSec ?? 0,
+            knockback: 140,
+            hitIds: new Set(),
+            kind: fruit.id === 'ice' ? 'spear' : 'orb',
+            skillSource: 'fruit',
+          });
+        }
+      }
+    } else if (skill.kind === 'beam') {
+      this.projectiles.push({
+        fromPlayer: true,
+        x: this.px + Math.cos(this.pFacing) * 26,
+        y: this.py + Math.sin(this.pFacing) * 26,
+        vx: Math.cos(this.pFacing) * 760,
+        vy: Math.sin(this.pFacing) * 760,
+        radius: 28 * boost,
+        damage: dmg,
+        color: skill.color,
+        secondaryColor: skill.secondaryColor ?? '#fff',
+        life: 0.75,
+        maxLife: 0.75,
+        explodeRadius: skill.radius * boost,
+        stunSec: skill.stunSec ?? 0,
+        burnSec: skill.burnSec ?? 0,
+        knockback: skill.knockback ?? 260,
+        piercing: true,
+        hitIds: new Set(),
+        kind: 'beam_bolt',
+        skillSource: 'fruit',
+      });
+    } else if (skill.kind === 'teleport_kick' || skill.kind === 'dash_attack' || skill.kind === 'grab') {
+      this.spawnBurst(this.px, this.py, skill.color, 12, 130, 'square');
+      this.px = Math.max(80, Math.min(WORLD_SIZE - 80, tx));
+      this.py = Math.max(80, Math.min(WORLD_SIZE - 80, ty));
+      this.aoes.push({
+        x: this.px,
+        y: this.py,
+        radius: skill.radius * boost,
+        color: skill.color,
+        secondaryColor: skill.secondaryColor ?? '#fff',
+        life: 0.36,
+        maxLife: 0.36,
+        fromPlayer: true,
+        damage: dmg,
+        hitDone: false,
+        kind: 'ring',
+        stunSec: skill.stunSec,
+        burnSec: skill.burnSec,
+        knockback: skill.knockback ?? 320,
+        skillSource: 'fruit',
+      });
+    } else {
+      // aoe, slam, domain
+      this.aoes.push({
+        x: skill.key === 'V' && fruit.id === 'ice' ? this.px : tx,
+        y: skill.key === 'V' && fruit.id === 'ice' ? this.py : ty,
+        radius: skill.radius * boost,
+        color: skill.color,
+        secondaryColor: skill.secondaryColor ?? '#fff',
+        life: skill.kind === 'domain' ? 1.1 : 0.48,
+        maxLife: skill.kind === 'domain' ? 1.1 : 0.48,
+        fromPlayer: true,
+        damage: dmg,
+        hitDone: false,
+        kind: fruit.id === 'ice' ? 'ice' : fruit.id === 'magma' ? 'lava' : skill.kind === 'domain' ? 'domain' : 'pillar',
+        stunSec: skill.stunSec,
+        burnSec: skill.burnSec,
+        knockback: skill.knockback ?? 300,
+        skillSource: 'fruit',
+      });
+    }
+
+    this.emitHud();
+  }
+
+  private showToast(msg: string) {
+    this.toast = msg;
+    this.toastTimer = 3.2;
+    this.emitHud();
+  }
+
+  private spawnFloatingText(x: number, y: number, text: string, color: string, size = 15) {
+    this.texts.push({ x, y, vy: -52, text, color, life: 0.95, maxLife: 0.95, size });
+  }
+
+  private spawnBurst(
+    x: number,
+    y: number,
+    color: string,
+    count: number,
+    speed: number,
+    kind: Particle['kind'] = 'circle',
+  ) {
+    for (let i = 0; i < count; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = speed * (0.35 + Math.random() * 0.75);
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = Math.sin(ang) * spd;
+      p.life = 0.35 + Math.random() * 0.35;
+      p.maxLife = p.life;
+      p.size = kind === 'ring' ? 14 + Math.random() * 18 : 4 + Math.random() * 6;
+      p.color = color;
+      p.alpha = 1;
+      p.kind = kind;
+    }
+  }
+
+  // --- MAIN LOOP ---
+
+  private loop = (ts: number) => {
+    const rawDt = Math.max(0, (ts - this.lastTs) / 1000);
+    this.lastTs = ts;
+    const dt = Math.min(rawDt, 0.05);
+    this.worldTime += dt;
+
+    if (this.screenState === 'title') {
+      // Gentle scenic camera drift over Starter & Middle Town while on title
+      this.camX = 2800 + Math.sin(this.worldTime * 0.14) * 260;
+      this.camY = 3950 + Math.cos(this.worldTime * 0.11) * 140;
+      this.render();
+      this.rafId = requestAnimationFrame(this.loop);
+      return;
+    }
+
+    if (this.screenState === 'playing') {
+      this.updateRealTimers(dt);
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer -= dt;
+      } else {
+        this.updateSimulation(dt);
+      }
+    }
+
+    this.render();
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private updateRealTimers(dt: number) {
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.toast = null;
+    }
+    this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.9);
+    this.ghostHp += (this.hp - this.ghostHp) * Math.min(1, dt * 4.5);
+    this.hitFlash = Math.max(0, this.hitFlash - dt * 5);
+    this.attackAnim = Math.max(0, this.attackAnim - dt);
+    this.squashX += (1 - this.squashX) * Math.min(1, dt * 12);
+    this.squashY += (1 - this.squashY) * Math.min(1, dt * 12);
+
+    this.saveTimer += dt;
+    if (this.saveTimer >= 12) {
+      this.saveTimer = 0;
+      this.saveGame(false);
+    }
+
+    this.hudEmitTimer += dt;
+    if (this.hudEmitTimer >= 0.08) {
+      this.hudEmitTimer = 0;
+      this.emitHud();
+    }
+  }
+
+  private updateSimulation(dt: number) {
+    // Cooldowns
+    this.autoAttackCd = Math.max(0, this.autoAttackCd - dt);
+    for (const k of Object.keys(this.skillCooldowns)) {
+      this.skillCooldowns[k] = Math.max(0, this.skillCooldowns[k] - dt);
+    }
+
+    // Regen energy & passive HP regen
+    if (!this.isFlying) {
+      this.energy = Math.min(this.maxEnergy, this.energy + dt * (11 + this.save.stats.melee * 0.45));
+    }
+    if (this.hp < this.maxHp && !this.isPlayerDrowning()) {
+      this.hp = Math.min(this.maxHp, this.hp + dt * (2.5 + this.save.stats.defense * 0.2));
+    }
+
+    // Fury meter for Dragon/Kitsune
+    const fruit = getFruitById(this.save.fruitId);
+    if (fruit?.hasFury) {
+      if (this.isTransformed) {
+        this.fury = Math.max(0, this.fury - dt * 3.8);
+        if (this.fury <= 0) {
+          this.isTransformed = false;
+          this.showToast('Hết thanh Nộ! Đã trở về hình dạng bình thường.');
+        }
+      } else {
+        this.fury = Math.min(this.maxFury, this.fury + dt * 5.2);
+      }
+    }
+
+    // Invisibility
+    if (this.isInvisible) {
+      this.invisTimer -= dt;
+      if (this.invisTimer <= 0) this.isInvisible = false;
+    }
+
+    // Instinct dodge recharge
+    if (this.save.hasInstinct && this.instinctDodgesLeft < 4) {
+      this.instinctRechargeTimer += dt;
+      if (this.instinctRechargeTimer >= 8) {
+        this.instinctRechargeTimer = 0;
+        this.instinctDodgesLeft += 1;
+      }
+    }
+
+    // Wild fruit spawns under island trees
+    this.fruitDropTimer -= dt;
+    if (this.fruitDropTimer <= 0 && this.fruitDrops.length < 3) {
+      this.fruitDropTimer = 75;
+      const isl = ISLANDS[Math.floor(Math.random() * ISLANDS.length)];
+      const f = rollGachaFruit();
+      const ang = Math.random() * Math.PI * 2;
+      this.fruitDrops.push({
+        id: `drop_${Date.now()}`,
+        fruitId: f.id,
+        x: isl.x + Math.cos(ang) * (isl.radius * 0.45),
+        y: isl.y + Math.sin(ang) * (isl.radius * 0.45),
+        bobPhase: 0,
+      });
+      this.showToast(`Một Trái Ác Quỷ vừa rơi dưới gốc cây tại ${isl.viName}!`);
+    }
+
+    // Chest respawn
+    for (const c of this.chests) {
+      if (c.respawnTimer > 0) c.respawnTimer -= dt;
+    }
+
+    // Held primary attack
+    if (this.mouseDown && !this.modalOpen) {
+      this.triggerPrimaryAttack();
+    }
+
+    // Jump Z physics
+    if (this.jumpZ > 0 || this.jumpVz !== 0) {
+      this.jumpZ += this.jumpVz * dt;
+      this.jumpVz -= 780 * dt;
+      if (this.jumpZ <= 0) {
+        this.jumpZ = 0;
+        this.jumpVz = 0;
+        this.squashX = 1.22;
+        this.squashY = 0.78;
+      }
+    }
+
+    // Player movement
+    let ix = 0;
+    let iy = 0;
+    if (!this.modalOpen) {
+      if (this.keysHeld.has('w') || this.keysHeld.has('arrowup')) iy -= 1;
+      if (this.keysHeld.has('s') || this.keysHeld.has('arrowdown')) iy += 1;
+      if (this.keysHeld.has('a') || this.keysHeld.has('arrowleft')) ix -= 1;
+      if (this.keysHeld.has('d') || this.keysHeld.has('arrowright')) ix += 1;
+    }
+    const moveLen = Math.hypot(ix, iy);
+    if (moveLen > 0) {
+      ix /= moveLen;
+      iy /= moveLen;
+    }
+
+    if (this.dashTimer > 0) {
+      this.dashTimer -= dt;
+      const dashSpd = 680;
+      const nx = Math.max(60, Math.min(WORLD_SIZE - 60, this.px + this.dashDirX * dashSpd * dt));
+      const ny = Math.max(60, Math.min(WORLD_SIZE - 60, this.py + this.dashDirY * dashSpd * dt));
+      if (!this.inBoat || canMoveBoatTo(nx, ny, WORLD_SIZE)) {
+        this.px = nx;
+        this.py = ny;
+      }
+    } else {
+      let speed = 225;
+      if (this.inBoat) speed = 415;
+      else if (this.isFlying) {
+        speed = fruit?.id === 'light' ? 560 : fruit?.id === 'dough' ? 430 : fruit?.id === 'dragon' ? 420 : 370;
+        this.energy = Math.max(0, this.energy - dt * 5.5);
+        if (this.energy <= 2) {
+          this.isFlying = false;
+          this.showToast('Hết Energy khi bay!');
+        }
+        // Leave magma/ice/light trail particles
+        this.lavaTrailTimer -= dt;
+        if (this.lavaTrailTimer <= 0 && fruit) {
+          this.lavaTrailTimer = 0.08;
+          this.spawnBurst(this.px, this.py + 8, fruit.color, 2, 40, fruit.id === 'ice' ? 'square' : 'circle');
+        }
+      } else if (this.isTransformed && fruit?.id === 'kitsune') {
+        speed = 365;
+      } else if (!isLandPoint(this.px, this.py) && !this.canWalkOnWater()) {
+        speed = 115; // Swimming slow
+      }
+
+      const nx = Math.max(70, Math.min(WORLD_SIZE - 70, this.px + ix * speed * dt));
+      const ny = Math.max(70, Math.min(WORLD_SIZE - 70, this.py + iy * speed * dt));
+
+      if (this.inBoat) {
+        // Strict water-only movement for boat!
+        if (canMoveBoatTo(nx, ny, WORLD_SIZE)) {
+          this.px = nx;
+          this.py = ny;
+        } else if (canMoveBoatTo(nx, this.py, WORLD_SIZE)) {
+          this.px = nx;
+        } else if (canMoveBoatTo(this.px, ny, WORLD_SIZE)) {
+          this.py = ny;
+        }
+        this.boatX = this.px;
+        this.boatY = this.py;
+        if (moveLen > 0) {
+          this.boatAngle = Math.atan2(iy, ix);
+          this.spawnBurst(
+            this.px - Math.cos(this.boatAngle) * 28,
+            this.py - Math.sin(this.boatAngle) * 28,
+            '#e0f2fe',
+            1,
+            45,
+            'circle',
+          );
+        }
+      } else {
+        this.px = nx;
+        this.py = ny;
+      }
+
+      if (moveLen > 0) {
+        this.walkPhase += speed * dt * 0.065;
+        this.pFacing = Math.atan2(iy, ix);
+      }
+    }
+
+    // Drowning check (Devil Fruit users lose HP VERY rapidly in ocean!)
+    const waterDmgPerSec = !isLandPoint(this.px, this.py)
+      ? getWaterDamagePerSec({
+          fruitId: this.save.fruitId,
+          maxHp: this.maxHp,
+          canWalkOnWater: this.canWalkOnWater(),
+          inBoat: this.inBoat,
+          isFlying: this.isFlying,
+        })
+      : 0;
+
+    if (waterDmgPerSec > 0 && this.jumpZ <= 10) {
+      this.hp -= waterDmgPerSec * dt;
+      this.drownSoundTimer -= dt;
+      if (this.drownSoundTimer <= 0) {
+        this.drownSoundTimer = 0.42;
+        sound.playDrown();
+        this.spawnBurst(this.px, this.py, '#bae6fd', 6, 80, 'bubble');
+        this.spawnFloatingText(this.px, this.py - 32, `-${Math.round(waterDmgPerSec * 0.42)} (NƯỚC!)`, '#ef4444', 15);
+      }
+      if (this.hp <= 0) {
+        this.handlePlayerDefeat();
+        return;
+      }
+    }
+
+    // Smooth camera follow
+    this.camX += (this.px - this.camX) * Math.min(1, dt * 8);
+    this.camY += (this.py - this.camY) * Math.min(1, dt * 8);
+
+    this.updateEnemies(dt);
+    this.updateProjectiles(dt);
+    this.updateAoes(dt);
+    this.updateParticlesAndTexts(dt);
+  }
+
+  private canWalkOnWater(): boolean {
+    const fruit = getFruitById(this.save.fruitId);
+    if (!fruit) return false;
+    if (this.isTransformed && fruit.waterWalkWhenTransformed) return true;
+    if (this.isFlying && fruit.waterWalkWhenFlight) return true;
+    return false;
+  }
+
+  private isPlayerDrowning(): boolean {
+    return (
+      !isLandPoint(this.px, this.py) &&
+      !this.inBoat &&
+      !this.isFlying &&
+      !this.canWalkOnWater() &&
+      this.save.fruitId !== null &&
+      this.jumpZ <= 10
+    );
+  }
+
+  private handlePlayerDefeat() {
+    this.hp = 0;
+    this.inBoat = false;
+    this.isFlying = false;
+    this.isTransformed = false;
+    sound.playSkill('heavy');
+    this.setScreenState('gameover');
+  }
+
+  private updateEnemies(dt: number) {
+    // Release tokens from dead/far enemies and count active tokens
+    let usedTokens = 0;
+    for (const e of this.enemies) {
+      if (e.dead || Math.hypot(e.x - this.px, e.y - this.py) > 480) e.hasToken = false;
+      if (e.hasToken) usedTokens += 1;
+    }
+
+    for (const e of this.enemies) {
+      if (e.dead) {
+        if (e.koTimer > 0) {
+          e.koTimer -= dt;
+        } else {
+          e.respawnTimer -= dt;
+          if (e.respawnTimer <= 0) {
+            e.dead = false;
+            e.hp = e.maxHp;
+            e.x = e.spawnX;
+            e.y = e.spawnY;
+            e.stunTimer = 0;
+            e.burnTimer = 0;
+            e.windupTimer = 0;
+          }
+        }
+        continue;
+      }
+
+      e.hitFlash = Math.max(0, e.hitFlash - dt * 5);
+      e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+
+      if (e.burnTimer > 0) {
+        e.burnTimer -= dt;
+        e.burnTickTimer -= dt;
+        if (e.burnTickTimer <= 0) {
+          e.burnTickTimer = 0.65;
+          this.damageEnemy(e, e.burnDmg, '#f97316', false, 'fruit');
+          if (e.dead) continue;
+        }
+      }
+
+      if (e.stunTimer > 0) {
+        e.stunTimer -= dt;
+        continue;
+      }
+
+      const distToPlayer = Math.hypot(this.px - e.x, this.py - e.y);
+      const aggroRange = e.type.isBoss ? 440 : 250;
+      const canSeePlayer = distToPlayer < aggroRange && !this.isInvisible && this.jumpZ < 85 && !this.inBoat;
+
+      // Finish active attack telegraph
+      if (e.windupTimer > 0) {
+        e.windupTimer -= dt;
+        if (e.windupTimer <= 0) {
+          const hitRad = e.type.isBoss ? 120 : e.type.aiPolicy === 'charger' ? 75 : 58;
+          this.aoes.push({
+            x: e.windupTargetX,
+            y: e.windupTargetY,
+            radius: hitRad,
+            color: e.type.hasFruit ? (getFruitById(e.type.hasFruit)?.color ?? '#ef4444') : '#ef4444',
+            secondaryColor: '#fde047',
+            life: 0.28,
+            maxLife: 0.28,
+            fromPlayer: false,
+            damage: e.type.damage,
+            hitDone: false,
+            kind: e.type.isBoss ? 'pillar' : 'ring',
+          });
+          e.attackCooldown = e.type.isBoss ? 2.6 : 2.1;
+          e.hasToken = false;
+        }
+        continue;
+      }
+
+      if (canSeePlayer) {
+        const ang = Math.atan2(this.py - e.y, this.px - e.x);
+        e.facing = ang;
+
+        if (!e.hasToken && usedTokens < MAX_ATTACK_TOKENS && distToPlayer < 260 && e.attackCooldown <= 0) {
+          e.hasToken = true;
+          usedTokens += 1;
+        }
+
+        const policy = e.type.aiPolicy;
+        const desiredDist = policy === 'ranged_kiter' ? 195 : e.type.isBoss ? 95 : 52;
+
+        if (distToPlayer > desiredDist + 10) {
+          const moveSpd = e.type.speed;
+          const nx = e.x + Math.cos(ang) * moveSpd * dt;
+          const ny = e.y + Math.sin(ang) * moveSpd * dt;
+          // Keep enemies on their own island
+          const isl = getIslandById(e.type.islandId);
+          if (Math.hypot(nx - isl.x, ny - isl.y) < isl.radius - 28) {
+            e.x = nx;
+            e.y = ny;
+            e.walkPhase += moveSpd * dt * 0.06;
+          }
+        } else if (policy === 'ranged_kiter' && distToPlayer < 130) {
+          const nx = e.x - Math.cos(ang) * e.type.speed * 0.8 * dt;
+          const ny = e.y - Math.sin(ang) * e.type.speed * 0.8 * dt;
+          const isl = getIslandById(e.type.islandId);
+          if (Math.hypot(nx - isl.x, ny - isl.y) < isl.radius - 28) {
+            e.x = nx;
+            e.y = ny;
+          }
+        }
+
+        // Gentle separation so enemies never stack on top of each other
+        for (const other of this.enemies) {
+          if (other === e || other.dead) continue;
+          const sdx = e.x - other.x;
+          const sdy = e.y - other.y;
+          const sd = Math.hypot(sdx, sdy);
+          const minSep = 58;
+          if (sd > 0.1 && sd < minSep) {
+            const push = (minSep - sd) * 2.2 * dt;
+            e.x += (sdx / sd) * push;
+            e.y += (sdy / sd) * push;
+          }
+        }
+
+        if (e.hasToken && e.attackCooldown <= 0) {
+          if (policy === 'ranged_kiter') {
+            this.projectiles.push({
+              fromPlayer: false,
+              x: e.x + Math.cos(ang) * 20,
+              y: e.y + Math.sin(ang) * 20,
+              vx: Math.cos(ang) * 340,
+              vy: Math.sin(ang) * 340,
+              radius: 10,
+              damage: e.type.damage,
+              color: e.type.hasFruit ? (getFruitById(e.type.hasFruit)?.color ?? '#f97316') : '#ef4444',
+              secondaryColor: '#fde047',
+              life: 1.1,
+              maxLife: 1.1,
+              explodeRadius: 34,
+              stunSec: 0,
+              burnSec: 0,
+              knockback: 110,
+              hitIds: new Set(),
+              kind: 'orb',
+            });
+            e.attackCooldown = 2.0;
+            e.hasToken = false;
+          } else if (policy === 'boss_aoe' || policy === 'charger') {
+            // Telegraph windup (0.48s - 0.68s) before heavy strike
+            e.windupDuration = e.type.isBoss ? 0.65 : 0.45;
+            e.windupTimer = e.windupDuration;
+            e.windupTargetX = this.px;
+            e.windupTargetY = this.py;
+            this.aoes.push({
+              x: e.windupTargetX,
+              y: e.windupTargetY,
+              radius: e.type.isBoss ? 120 : 72,
+              color: '#ef4444',
+              secondaryColor: '#fecaca',
+              life: e.windupDuration,
+              maxLife: e.windupDuration,
+              fromPlayer: false,
+              damage: 0,
+              hitDone: true,
+              kind: 'telegraph',
+            });
+          } else if (distToPlayer < 68) {
+            this.hitPlayer(e.type.damage, e);
+            e.attackCooldown = 1.45;
+            e.hasToken = false;
+          }
+        }
+      } else {
+        // Gentle idle return to spawn
+        const ds = Math.hypot(e.spawnX - e.x, e.spawnY - e.y);
+        if (ds > 20) {
+          const ang = Math.atan2(e.spawnY - e.y, e.spawnX - e.x);
+          e.x += Math.cos(ang) * 65 * dt;
+          e.y += Math.sin(ang) * 65 * dt;
+          e.walkPhase += 3.5 * dt;
+        }
+      }
+    }
+  }
+
+  private hitPlayer(rawDamage: number, attacker: EnemyEntity | null) {
+    if (this.isInvisible) return;
+
+    // Blade fruit sword immunity
+    if (
+      attacker &&
+      isBladeImmune({
+        playerFruitId: this.save.fruitId,
+        enemyHasSword: Boolean(attacker.type.hasSword),
+      })
+    ) {
+      this.spawnFloatingText(this.px, this.py - 34, 'MIỄN KIẾM!', '#bae6fd', 15);
+      this.spawnBurst(this.px, this.py, '#e2e8f0', 8, 90, 'spark');
+      return;
+    }
+
+    // Logia elemental physical immunity
+    if (
+      attacker &&
+      isLogiaImmune({
+        playerFruitId: this.save.fruitId,
+        playerLevel: this.save.level,
+        enemyLevel: attacker.type.level,
+        enemyIsBoss: attacker.type.isBoss,
+      })
+    ) {
+      const f = getFruitById(this.save.fruitId);
+      this.spawnFloatingText(this.px, this.py - 34, 'LOGIA!', f?.color ?? '#38bdf8', 15);
+      this.spawnBurst(this.px, this.py, f?.color ?? '#cbd5e1', 12, 110, 'circle');
+      return;
+    }
+
+    // Instinct (Haki Quan Sát) auto-dodge
+    if (this.save.hasInstinct && this.save.instinctOn && this.instinctDodgesLeft > 0) {
+      this.instinctDodgesLeft -= 1;
+      this.spawnFloatingText(this.px, this.py - 34, 'NÉ ĐÒN!', '#38bdf8', 15);
+      this.spawnBurst(this.px, this.py, '#e0f2fe', 10, 120, 'ring');
+      return;
+    }
+
+    let dmg = rawDamage;
+    if (this.isTransformed) {
+      dmg *= this.save.fruitId === 'buddha' ? 0.6 : 0.68;
+    }
+    if (this.save.auraOn) {
+      dmg *= 0.88;
+    }
+    dmg = Math.max(1, Math.round(dmg));
+    this.hp -= dmg;
+    this.hitFlash = 1;
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+    this.spawnFloatingText(this.px, this.py - 32, `-${dmg}`, '#ef4444', 16);
+    sound.playHit(dmg > this.maxHp * 0.15);
+
+    if (this.hp <= 0) {
+      this.handlePlayerDefeat();
+    }
+  }
+
+  private damageEnemy(
+    e: EnemyEntity,
+    amount: number,
+    color = '#fef08a',
+    heavy = false,
+    skillSource?: 'fruit' | 'melee' | 'sword' | 'gun',
+  ) {
+    if (e.dead) return;
+    const dmg = Math.max(1, Math.round(amount));
+    e.hp -= dmg;
+    e.hitFlash = 1;
+    this.spawnFloatingText(e.x + (Math.random() - 0.5) * 20, e.y - 28, `${dmg}`, color, heavy ? 20 : 15);
+    this.spawnBurst(e.x, e.y, color, heavy ? 14 : 6, heavy ? 190 : 110, 'spark');
+    sound.playHit(heavy);
+
+    if (heavy) {
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.032);
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.28);
+    }
+
+    // Grant Mastery to used weapon/fruit
+    if (skillSource === 'fruit' && this.save.fruitId) {
+      this.save.mastery[this.save.fruitId] = (this.save.mastery[this.save.fruitId] ?? 1) + (heavy ? 1.8 : 0.7);
+    } else if (skillSource === 'melee') {
+      this.save.mastery[this.save.meleeId] = (this.save.mastery[this.save.meleeId] ?? 1) + (heavy ? 1.5 : 0.6);
+    } else if (skillSource === 'sword' && this.save.swordId) {
+      this.save.mastery[this.save.swordId] = (this.save.mastery[this.save.swordId] ?? 1) + (heavy ? 1.5 : 0.6);
+    }
+
+    if (e.hp <= 0) {
+      e.hp = 0;
+      e.dead = true;
+      e.koTimer = 0.36;
+      e.respawnTimer = e.type.respawnSec;
+      this.onEnemyKilled(e);
+    }
+  }
+
+  private onEnemyKilled(e: EnemyEntity) {
+    this.save.totalKills += 1;
+    if (e.type.isBoss && !this.save.bossesDefeated.includes(e.type.id)) {
+      this.save.bossesDefeated.push(e.type.id);
+    }
+    this.save.beli += e.type.beliReward;
+    this.save.bounty += e.type.bountyReward;
+
+    const lvRes = applyExpAndLevelUp(this.save.level, this.save.exp, this.save.statPoints, e.type.expReward);
+    this.save.level = lvRes.level;
+    this.save.exp = lvRes.exp;
+    this.save.statPoints = lvRes.statPoints;
+
+    if (this.save.fruitId && getFruitById(this.save.fruitId)?.hasFury) {
+      this.fury = Math.min(this.maxFury, this.fury + (e.type.isBoss ? 50 : 20));
+    }
+
+    // Mastery bonus on kill
+    if (this.save.equippedSlot === 4 && this.save.fruitId) {
+      this.save.mastery[this.save.fruitId] = (this.save.mastery[this.save.fruitId] ?? 1) + (e.type.isBoss ? 14 : 4);
+    } else if (this.save.equippedSlot === 2 && this.save.swordId) {
+      this.save.mastery[this.save.swordId] = (this.save.mastery[this.save.swordId] ?? 1) + (e.type.isBoss ? 12 : 3.5);
+    } else {
+      this.save.mastery[this.save.meleeId] = (this.save.mastery[this.save.meleeId] ?? 1) + (e.type.isBoss ? 12 : 3.5);
+    }
+
+    this.spawnFloatingText(e.x, e.y - 44, `+$${formatBeli(e.type.beliReward)}  +${formatBeli(e.type.expReward)} EXP`, '#4ade80', 14);
+    this.spawnBurst(e.x, e.y, e.type.isBoss ? '#fbbf24' : '#f8fafc', e.type.isBoss ? 32 : 16, 220, 'circle');
+
+    if (lvRes.leveledUpCount > 0) {
+      this.syncPlayerDerivedStats(true);
+      sound.playLevelUp();
+      this.spawnBurst(this.px, this.py, '#facc15', 28, 220, 'ring');
+      this.showToast(`LÊN CẤP ${this.save.level}! Nhận +${lvRes.leveledUpCount * 3} điểm chỉ số [M]!`);
+    }
+
+    // Quest progress check
+    if (this.save.activeQuest) {
+      const qDef = getQuestById(this.save.activeQuest.questId);
+      if (qDef) {
+        const res = advanceQuestProgress(this.save.activeQuest, e.type.id, qDef.enemyTypeId);
+        this.save.activeQuest = res.quest;
+        if (res.completed) {
+          this.save.beli += qDef.rewardBeli;
+          this.save.bounty += qDef.rewardBounty;
+          const qLv = applyExpAndLevelUp(this.save.level, this.save.exp, this.save.statPoints, qDef.rewardExp);
+          this.save.level = qLv.level;
+          this.save.exp = qLv.exp;
+          this.save.statPoints = qLv.statPoints;
+          if (qLv.leveledUpCount > 0) this.syncPlayerDerivedStats(true);
+          sound.playLevelUp();
+          this.showToast(`Hoàn thành nhiệm vụ! +${formatBeli(qDef.rewardExp)} EXP, +$${formatBeli(qDef.rewardBeli)} Beli!`);
+          this.saveGame(false);
+        }
+      }
+    }
+    this.emitHud();
+  }
+
+  private updateProjectiles(dt: number) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+
+      if (Math.random() < 0.45) {
+        this.spawnBurst(p.x, p.y, p.color, 1, 28, 'circle');
+      }
+
+      if (p.fromPlayer) {
+        for (const e of this.enemies) {
+          if (e.dead || p.hitIds.has(e.uid)) continue;
+          const rad = 24 * e.type.scale + p.radius;
+          if (Math.hypot(e.x - p.x, e.y - p.y) <= rad) {
+            p.hitIds.add(e.uid);
+            this.damageEnemy(e, p.damage, p.color, p.kind === 'meteor' || p.kind === 'beam_bolt', p.skillSource);
+            if (p.stunSec > 0) e.stunTimer = Math.max(e.stunTimer, p.stunSec);
+            if (p.burnSec > 0) {
+              e.burnTimer = p.burnSec;
+              e.burnDmg = Math.max(4, Math.round(p.damage * 0.16));
+            }
+            if (p.pullToPlayer) {
+              const ang = Math.atan2(this.py - e.y, this.px - e.x);
+              e.x += Math.cos(ang) * 95;
+              e.y += Math.sin(ang) * 95;
+            } else if (p.knockback > 0) {
+              const ang = Math.atan2(p.vy, p.vx);
+              const isl = getIslandById(e.type.islandId);
+              const kx = e.x + Math.cos(ang) * (p.knockback * 0.14);
+              const ky = e.y + Math.sin(ang) * (p.knockback * 0.14);
+              if (Math.hypot(kx - isl.x, ky - isl.y) < isl.radius - 24) {
+                e.x = kx;
+                e.y = ky;
+              }
+            }
+            if (!p.piercing) {
+              if (p.explodeRadius > 45) {
+                this.aoes.push({
+                  x: p.x, y: p.y, radius: p.explodeRadius, color: p.color, secondaryColor: p.secondaryColor,
+                  life: 0.35, maxLife: 0.35, fromPlayer: true, damage: Math.round(p.damage * 0.55), hitDone: false,
+                  kind: 'ring', stunSec: p.stunSec, burnSec: p.burnSec, skillSource: p.skillSource,
+                });
+              }
+              p.life = 0;
+              break;
+            }
+          }
+        }
+      } else if (Math.hypot(this.px - p.x, this.py - p.y) <= 26 + p.radius) {
+        this.hitPlayer(p.damage, null);
+        p.life = 0;
+      }
+
+      if (p.life <= 0) {
+        if (p.fromPlayer && p.explodeRadius > 80 && p.hitIds.size === 0) {
+          this.aoes.push({
+            x: p.x, y: p.y, radius: p.explodeRadius, color: p.color, secondaryColor: p.secondaryColor,
+            life: 0.42, maxLife: 0.42, fromPlayer: true, damage: p.damage, hitDone: false,
+            kind: 'pillar', stunSec: p.stunSec, burnSec: p.burnSec, skillSource: p.skillSource,
+          });
+        }
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  private updateAoes(dt: number) {
+    for (let i = this.aoes.length - 1; i >= 0; i--) {
+      const a = this.aoes[i];
+      a.life -= dt;
+      if (!a.hitDone) {
+        a.hitDone = true;
+        if (a.fromPlayer) {
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            if (Math.hypot(e.x - a.x, e.y - a.y) <= a.radius + 18 * e.type.scale) {
+              this.damageEnemy(e, a.damage, a.color, a.radius >= 100, a.skillSource);
+              if (a.stunSec) e.stunTimer = Math.max(e.stunTimer, a.stunSec);
+              if (a.burnSec) {
+                e.burnTimer = a.burnSec;
+                e.burnDmg = Math.max(4, Math.round(a.damage * 0.16));
+              }
+              if (a.knockback) {
+                const ang = Math.atan2(e.y - a.y, e.x - a.x);
+                const isl = getIslandById(e.type.islandId);
+                const kx = e.x + Math.cos(ang) * (a.knockback * 0.16);
+                const ky = e.y + Math.sin(ang) * (a.knockback * 0.16);
+                if (Math.hypot(kx - isl.x, ky - isl.y) < isl.radius - 24) {
+                  e.x = kx;
+                  e.y = ky;
+                }
+              }
+            }
+          }
+        } else if (Math.hypot(this.px - a.x, this.py - a.y) <= a.radius + 16) {
+          this.hitPlayer(a.damage, null);
+        }
+      }
+      if (a.life <= 0) this.aoes.splice(i, 1);
+    }
+  }
+
+  private updateParticlesAndTexts(dt: number) {
+    for (const p of this.particles) {
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.94;
+      p.vy *= 0.94;
+      p.alpha = p.life / p.maxLife;
+    }
+
+    for (let i = this.texts.length - 1; i >= 0; i--) {
+      const t = this.texts[i];
+      t.y += t.vy * dt;
+      t.vy *= 0.92;
+      t.life -= dt;
+      if (t.life <= 0) this.texts.splice(i, 1);
+    }
+  }
+
+  private emitHud() {
+    const curIsl = findIslandAtPoint(this.px, this.py, 20);
+    const nearbyNpc = this.findNearbyNpc();
+    const nearbyDrop = this.findNearbyFruitDrop();
+    const nearbyChest = this.findNearbyChest();
+
+    let bossAlert: HudSnapshot['bossAlert'] = null;
+    for (const e of this.enemies) {
+      if (!e.dead && e.type.isBoss && Math.hypot(e.x - this.px, e.y - this.py) < 540) {
+        bossAlert = { name: e.type.name, hp: Math.round(e.hp), maxHp: e.maxHp, level: e.type.level };
+        break;
+      }
+    }
+
+    const fruit = getFruitById(this.save.fruitId);
+    this.callbacks.onHudUpdate({
+      hp: Math.round(this.hp),
+      maxHp: this.maxHp,
+      ghostHp: Math.round(this.ghostHp),
+      energy: Math.round(this.energy),
+      maxEnergy: this.maxEnergy,
+      fury: Math.round(this.fury),
+      maxFury: this.maxFury,
+      level: this.save.level,
+      exp: Math.round(this.save.exp),
+      expToNext: getExpToNext(this.save.level),
+      beli: Math.round(this.save.beli),
+      bounty: Math.round(this.save.bounty),
+      statPoints: this.save.statPoints,
+      stats: { ...this.save.stats },
+      faction: this.save.faction,
+      equippedSlot: this.save.equippedSlot,
+      meleeId: this.save.meleeId,
+      unlockedMelees: [...this.save.unlockedMelees],
+      swordId: this.save.swordId,
+      unlockedSwords: [...this.save.unlockedSwords],
+      gunId: this.save.gunId,
+      unlockedGuns: [...this.save.unlockedGuns],
+      fruitId: this.save.fruitId,
+      storedFruits: [...this.save.storedFruits],
+      mastery: { ...this.save.mastery },
+      hasAura: this.save.hasAura,
+      hasInstinct: this.save.hasInstinct,
+      hasAirJump: this.save.hasAirJump,
+      auraOn: this.save.auraOn,
+      instinctOn: this.save.instinctOn,
+      instinctDodgesLeft: this.instinctDodgesLeft,
+      inBoat: this.inBoat,
+      inWater: !isLandPoint(this.px, this.py) && !this.inBoat && !this.isFlying,
+      isFlying: this.isFlying,
+      isTransformed: this.isTransformed,
+      isInvisible: this.isInvisible,
+      airJumpsLeft: this.airJumpsLeft,
+      maxAirJumps: this.save.hasAirJump ? 4 : 0,
+      playerX: this.px,
+      playerY: this.py,
+      currentIslandId: curIsl?.id ?? null,
+      currentIslandName: curIsl ? `${curIsl.viName} (Lv.${curIsl.levelRange[0]}-${curIsl.levelRange[1]})` : 'Đại Dương First Sea',
+      respawnIslandId: this.save.respawnIslandId,
+      secretsSolved: this.save.secretsSolved,
+      nearbyNpc: nearbyNpc ? { id: nearbyNpc.id, name: nearbyNpc.name, roleLabel: nearbyNpc.roleLabel, kind: nearbyNpc.kind } : null,
+      nearbyFruitDrop: nearbyDrop ? { fruitId: nearbyDrop.fruitId, name: getFruitById(nearbyDrop.fruitId)?.name ?? '' } : null,
+      nearbyChest: Boolean(nearbyChest),
+      activeQuest: this.save.activeQuest ? { ...this.save.activeQuest } : null,
+      cooldowns: { ...this.skillCooldowns },
+      cooldownMax: { ...this.skillCooldownMax },
+      bossAlert,
+      toast: this.toast,
+      totalKills: this.save.totalKills,
+      bossesDefeated: [...this.save.bossesDefeated],
+      muted: sound.muted,
+      bossPositions: this.enemies
+        .filter((e) => e.type.isBoss)
+        .map((e) => ({ id: e.uid, name: e.type.name, x: e.x, y: e.y, alive: !e.dead })),
+      dropPositions: this.fruitDrops.map((d) => ({ x: d.x, y: d.y, fruitId: d.fruitId })),
+      activeFruitStock: this.stock,
+      gachaCooldownSec: Math.max(0, Math.ceil((this.gachaCooldownEndMs - Date.now()) / 1000)),
+    });
+    void fruit;
+  }
+
+  // --- RENDERING ---
+
+  private render() {
+    const ctx = this.ctx;
+    const shakeAmt = this.shakeTrauma * this.shakeTrauma * 14;
+    const sx = shakeAmt * (Math.random() * 2 - 1);
+    const sy = shakeAmt * (Math.random() * 2 - 1);
+
+    // Sunlit azure ocean background
+    ctx.fillStyle = '#0e7dc2';
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
+
+    ctx.save();
+    ctx.translate(this.viewW / 2 - this.camX + sx, this.viewH / 2 - this.camY + sy);
+
+    this.drawOceanWaves(ctx);
+
+    // Render islands visible in viewport
+    for (const isl of ISLANDS) {
+      if (
+        Math.abs(isl.x - this.camX) > this.viewW * 0.7 + isl.radius + 140 ||
+        Math.abs(isl.y - this.camY) > this.viewH * 0.7 + isl.radius + 140
+      ) {
+        continue;
+      }
+      this.drawIsland(ctx, isl);
+    }
+
+    // Treasure chests
+    for (const c of this.chests) {
+      if (c.respawnTimer > 0) continue;
+      if (Math.abs(c.x - this.camX) > this.viewW * 0.65 || Math.abs(c.y - this.camY) > this.viewH * 0.65) continue;
+      this.drawChest(ctx, c.x, c.y);
+    }
+
+    // Wild ground Devil Fruits
+    for (const drop of this.fruitDrops) {
+      this.drawGroundFruit(ctx, drop);
+    }
+
+    // Ground AoEs / telegraphs
+    for (const a of this.aoes) {
+      this.drawAoe(ctx, a);
+    }
+
+    // NPCs
+    for (const npc of NPCS) {
+      if (Math.abs(npc.x - this.camX) > this.viewW * 0.65 || Math.abs(npc.y - this.camY) > this.viewH * 0.65) continue;
+      this.drawNpc(ctx, npc);
+    }
+
+    // Enemies
+    for (const e of this.enemies) {
+      if (e.dead && e.koTimer <= 0) continue;
+      if (Math.abs(e.x - this.camX) > this.viewW * 0.68 || Math.abs(e.y - this.camY) > this.viewH * 0.68) continue;
+      this.drawEnemy(ctx, e);
+    }
+
+    // Boat + Player
+    if (this.inBoat) {
+      this.drawBoat(ctx, this.boatX, this.boatY, this.boatAngle);
+    }
+    this.drawPlayer(ctx);
+
+    // Projectiles
+    for (const p of this.projectiles) {
+      this.drawProjectile(ctx, p);
+    }
+
+    // Particles
+    for (const p of this.particles) {
+      if (!p.active) continue;
+      ctx.save();
+      ctx.globalAlpha = p.alpha;
+      if (p.kind === 'ring') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (1.8 - p.alpha), 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.kind === 'square' || p.kind === 'spark') {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      } else if (p.kind === 'bubble') {
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.fillStyle = 'rgba(224,242,254,0.45)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Floating damage & reward texts
+    ctx.textAlign = 'center';
+    for (const t of this.texts) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, t.life / t.maxLife);
+      ctx.font = `800 ${t.size}px "Bricolage Grotesque", "Be Vietnam Pro", sans-serif`;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeText(t.text, t.x, t.y);
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.text, t.x, t.y);
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    // Red peripheral vignette when drowning with Devil Fruit or critical HP
+    if (this.screenState === 'playing' && (this.isPlayerDrowning() || this.hp < this.maxHp * 0.25)) {
+      const grad = ctx.createRadialGradient(
+        this.viewW / 2, this.viewH / 2, this.viewH * 0.28,
+        this.viewW / 2, this.viewH / 2, this.viewW * 0.65,
+      );
+      const pulse = 0.24 + Math.sin(this.worldTime * 8) * 0.1;
+      grad.addColorStop(0, 'rgba(220,38,38,0)');
+      grad.addColorStop(1, `rgba(220,38,38,${pulse})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+  }
+
+  private drawOceanWaves(ctx: CanvasRenderingContext2D) {
+    const step = 130;
+    const startX = Math.floor((this.camX - this.viewW * 0.6) / step) * step;
+    const endX = this.camX + this.viewW * 0.6 + step;
+    const startY = Math.floor((this.camY - this.viewH * 0.6) / step) * step;
+    const endY = this.camY + this.viewH * 0.6 + step;
+
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.28)';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (let y = startY; y <= endY; y += step) {
+      for (let x = startX; x <= endX; x += step) {
+        const waveOff = Math.sin(this.worldTime * 1.4 + x * 0.01 + y * 0.01) * 14;
+        const ox = x + waveOff + ((y / step) % 2 === 0 ? 0 : 45);
+        ctx.beginPath();
+        ctx.moveTo(ox - 24, y);
+        ctx.quadraticCurveTo(ox, y - 9, ox + 24, y);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private drawIsland(ctx: CanvasRenderingContext2D, isl: IslandDef) {
+    const rx = isl.shape === 'oval' ? isl.radius * 1.12 : isl.radius;
+    const ry = isl.radius;
+
+    // Shallow turquoise sea foam ring
+    const foamPulse = Math.sin(this.worldTime * 2 + isl.x * 0.01) * 6;
+    ctx.fillStyle = isl.isSky ? 'rgba(255,255,255,0.45)' : 'rgba(125, 211, 252, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(isl.x, isl.y, rx + 34 + foamPulse, ry + 34 + foamPulse, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Beach / outer border
+    ctx.fillStyle = isl.beachColor;
+    ctx.strokeStyle = isl.isSky ? '#e2e8f0' : 'rgba(15, 23, 42, 0.28)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(isl.x, isl.y, rx + 12, ry + 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Main ground surface
+    ctx.fillStyle = isl.groundColor;
+    ctx.beginPath();
+    ctx.ellipse(isl.x, isl.y, rx - 14, ry - 14, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Inner bevel/highlight ring
+    ctx.strokeStyle = isl.edgeColor;
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.ellipse(isl.x, isl.y, rx - 20, ry - 20, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Wooden dock
+    if (isl.dockSide) {
+      ctx.fillStyle = '#92400e';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 3;
+      if (isl.dockSide === 'north') {
+        ctx.fillRect(isl.x - 32, isl.y - ry - 52, 64, 72);
+        ctx.strokeRect(isl.x - 32, isl.y - ry - 52, 64, 72);
+      } else if (isl.dockSide === 'south') {
+        ctx.fillRect(isl.x - 32, isl.y + ry - 20, 64, 72);
+        ctx.strokeRect(isl.x - 32, isl.y + ry - 20, 64, 72);
+      } else if (isl.dockSide === 'east') {
+        ctx.fillRect(isl.x + rx - 20, isl.y - 32, 72, 64);
+        ctx.strokeRect(isl.x + rx - 20, isl.y - 32, 72, 64);
+      } else {
+        ctx.fillRect(isl.x - rx - 52, isl.y - 32, 72, 64);
+        ctx.strokeRect(isl.x - rx - 52, isl.y - 32, 72, 64);
+      }
+    }
+
+    // Underwater dome glass sheen
+    if (isl.isUnderwater) {
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.72)';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx + 6, ry + 6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Subtle cobblestone plaza path for Starter & Middle Town
+    if (isl.id === 'starter' || isl.id === 'middle_town') {
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.32)';
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.id === 'starter' ? isl.y - 110 : isl.y, 145, 76, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Connecting walkway to dock
+      ctx.fillRect(isl.x - 26, isl.id === 'starter' ? isl.y - ry - 12 : isl.y + 40, 52, isl.id === 'starter' ? ry - 140 : ry - 40);
+    }
+
+    // Grass tufts / ground pebbles for liveliness
+    if (isl.biome === 'starter' || isl.biome === 'jungle' || isl.biome === 'pirate_village' || isl.biome === 'middle_town' || isl.biome === 'fountain') {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      for (let i = 0; i < 10; i++) {
+        const a = (Math.PI * 2 * i) / 10 + 0.3;
+        const r = isl.radius * (i % 2 === 0 ? 0.62 : 0.78);
+        ctx.beginPath();
+        ctx.arc(isl.x + Math.cos(a) * r, isl.y + Math.sin(a) * r, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Island props
+    for (const prop of isl.props) {
+      if (prop.kind === 'chest') continue;
+      this.drawProp(ctx, isl.x + prop.x, isl.y + prop.y, prop);
+    }
+
+    // Only draw painted island name when player is NOT right on that island (HUD already shows current island)
+    const playerOnThis = Math.hypot(this.px - isl.x, this.py - isl.y) <= isl.radius + 90;
+    if (!playerOnThis) {
+      ctx.save();
+      ctx.font = '800 18px "Bricolage Grotesque", "Be Vietnam Pro", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.75)';
+      const label = `${isl.viName} · Lv.${isl.levelRange[0]}-${isl.levelRange[1]}`;
+      ctx.strokeText(label, isl.x, isl.y + ry + 34);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, isl.x, isl.y + ry + 34);
+      ctx.restore();
+    }
+  }
+
+  private drawProp(ctx: CanvasRenderingContext2D, x: number, y: number, prop: IslandProp) {
+    const s = prop.scale ?? 1;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+
+    if (prop.kind === 'palm') {
+      ctx.fillStyle = 'rgba(15,23,42,0.18)';
+      ctx.beginPath();
+      ctx.ellipse(6, 12, 26, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(-6, -28, 12, 34);
+      ctx.fillStyle = '#16a34a';
+      ctx.strokeStyle = '#14532d';
+      ctx.lineWidth = 2.5;
+      for (let i = 0; i < 5; i++) {
+        ctx.save();
+        ctx.translate(0, -28);
+        ctx.rotate((Math.PI * 2 * i) / 5 + Math.sin(this.worldTime * 1.5 + x) * 0.05);
+        ctx.beginPath();
+        ctx.ellipse(18, 0, 22, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (prop.kind === 'pine') {
+      ctx.fillStyle = '#0f766e';
+      ctx.strokeStyle = '#134e4a';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -48);
+      ctx.lineTo(-26, 4);
+      ctx.lineTo(26, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(0, -48);
+      ctx.lineTo(-14, -22);
+      ctx.lineTo(14, -22);
+      ctx.closePath();
+      ctx.fill();
+    } else if (prop.kind === 'house') {
+      ctx.fillStyle = 'rgba(15,23,42,0.2)';
+      ctx.fillRect(-34, -20, 76, 62);
+      ctx.fillStyle = '#fef3c7';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 3;
+      ctx.fillRect(-34, -24, 68, 52);
+      ctx.strokeRect(-34, -24, 68, 52);
+      ctx.fillStyle = prop.color ?? '#b45309';
+      ctx.beginPath();
+      ctx.moveTo(-42, -22);
+      ctx.lineTo(0, -52);
+      ctx.lineTo(42, -22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-10, 4, 20, 24);
+    } else if (prop.kind === 'fountain') {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 46, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = prop.color ?? '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(0, 0, 36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(0, 0, 12 + Math.sin(this.worldTime * 4) * 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (prop.kind === 'cactus') {
+      ctx.fillStyle = '#15803d';
+      ctx.strokeStyle = '#14532d';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(-7, -34, 14, 40);
+      ctx.strokeRect(-7, -34, 14, 40);
+      ctx.fillRect(-20, -24, 14, 8);
+      ctx.fillRect(6, -18, 14, 8);
+    } else if (prop.kind === 'crater') {
+      ctx.fillStyle = '#292524';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 46, 36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 30, 22, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14 + Math.sin(this.worldTime * 3) * 3, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (prop.kind === 'pillar' || prop.kind === 'tower') {
+      ctx.fillStyle = prop.color ?? '#cbd5e1';
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 3;
+      const w = prop.kind === 'tower' ? 56 : 26;
+      const h = prop.kind === 'tower' ? 74 : 52;
+      ctx.fillRect(-w / 2, -h + 12, w, h);
+      ctx.strokeRect(-w / 2, -h + 12, w, h);
+    } else if (prop.kind === 'jail') {
+      ctx.fillStyle = '#78716c';
+      ctx.fillRect(-38, -32, 76, 56);
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 4;
+      for (let i = -28; i <= 28; i += 14) {
+        ctx.beginPath();
+        ctx.moveTo(i, -32);
+        ctx.lineTo(i, 24);
+        ctx.stroke();
+      }
+    } else if (prop.kind === 'cloud') {
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath();
+      ctx.arc(-18, 0, 22, 0, Math.PI * 2);
+      ctx.arc(0, -10, 26, 0, Math.PI * 2);
+      ctx.arc(22, 0, 20, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (prop.kind === 'bubble') {
+      ctx.fillStyle = 'rgba(186,230,253,0.45)';
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, -10, 22 + Math.sin(this.worldTime * 2 + x) * 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (prop.kind === 'crate') {
+      // Wooden crate with cross slats
+      ctx.fillStyle = 'rgba(15,23,42,0.22)';
+      ctx.fillRect(-14, -8, 32, 26);
+      ctx.fillStyle = '#b45309';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(-16, -12, 32, 24);
+      ctx.strokeRect(-16, -12, 32, 24);
+      ctx.beginPath();
+      ctx.moveTo(-16, -12);
+      ctx.lineTo(16, 12);
+      ctx.moveTo(16, -12);
+      ctx.lineTo(-16, 12);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = prop.color ?? '#94a3b8';
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(-16, -12, 32, 24);
+      ctx.strokeRect(-16, -12, 32, 24);
+    }
+    ctx.restore();
+  }
+
+  private drawChest(ctx: CanvasRenderingContext2D, x: number, y: number) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(15,23,42,0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 18, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#d97706';
+    ctx.strokeStyle = '#451a03';
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(-16, -10, 32, 22);
+    ctx.strokeRect(-16, -10, 32, 22);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(-16, -2, 32, 5);
+    ctx.fillRect(-4, -5, 8, 10);
+    ctx.restore();
+  }
+
+  private drawGroundFruit(ctx: CanvasRenderingContext2D, drop: GroundFruitDrop) {
+    const f = getFruitById(drop.fruitId);
+    if (!f) return;
+    const bob = Math.sin(this.worldTime * 3.5 + drop.bobPhase) * 5;
+    ctx.save();
+    ctx.translate(drop.x, drop.y + bob);
+    // Gentle ground aura ring
+    ctx.strokeStyle = f.color;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22 + Math.sin(this.worldTime * 5) * 4, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Blocky Blox Fruit cube
+    ctx.fillStyle = f.color;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(-13, -13, 26, 26, 5);
+    ctx.fill();
+    ctx.stroke();
+    // Stem
+    ctx.strokeStyle = '#15803d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, -13);
+    ctx.quadraticCurveTo(6, -22, -2, -24);
+    ctx.stroke();
+    // Cute eyes
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-7, -3, 5, 5);
+    ctx.fillRect(2, -3, 5, 5);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-5, -1, 2.5, 3);
+    ctx.fillRect(4, -1, 2.5, 3);
+    ctx.restore();
+  }
+
+  private drawBoat(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle + Math.PI / 2);
+
+    // Shadow / wake
+    ctx.fillStyle = 'rgba(224,242,254,0.45)';
+    ctx.beginPath();
+    ctx.ellipse(0, 6, 30, 52, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Wooden hull
+    ctx.fillStyle = this.save.faction === 'marine' ? '#f8fafc' : '#92400e';
+    ctx.strokeStyle = this.save.faction === 'marine' ? '#1d4ed8' : '#451a03';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -48);
+    ctx.quadraticCurveTo(28, -22, 24, 38);
+    ctx.lineTo(-24, 38);
+    ctx.quadraticCurveTo(-28, -22, 0, -48);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Deck planks
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(-16, -18, 32, 48);
+
+    // Sail mast & sail
+    ctx.fillStyle = this.save.faction === 'marine' ? '#2563eb' : '#fef3c7';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(-26, -8, 52, 10);
+    ctx.strokeRect(-26, -8, 52, 10);
+    ctx.restore();
+  }
+
+  private drawBlockyCharacter(
+    ctx: CanvasRenderingContext2D,
+    params: {
+      x: number;
+      y: number;
+      z?: number;
+      scale?: number;
+      shirtColor: string;
+      pantsColor: string;
+      hairColor: string;
+      hatColor?: string;
+      walkPhase: number;
+      attackAnim?: number;
+      hitFlash?: number;
+      auraOn?: boolean;
+      facing: number;
+      swordColor?: string;
+      cloakColor?: string;
+      squashX?: number;
+      squashY?: number;
+      alpha?: number;
+      transformFruit?: string | null;
+    },
+  ) {
+    const {
+      x, y, z = 0, scale = 1, shirtColor, pantsColor, hairColor, hatColor,
+      walkPhase, attackAnim = 0, hitFlash = 0, auraOn = false, swordColor,
+      cloakColor, squashX = 1, squashY = 1, alpha = 1, transformFruit = null,
+    } = params;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+
+    // Ground contact shadow
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(0, 18 * scale, 18 * scale, 8 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(0, -z);
+    ctx.scale(scale * squashX, scale * squashY);
+
+    // Beast Transformation Visuals
+    if (transformFruit === 'dragon') {
+      ctx.fillStyle = '#dc2626';
+      ctx.strokeStyle = '#450a0a';
+      ctx.lineWidth = 3;
+      // Giant dragon wings
+      const flap = Math.sin(this.worldTime * 7) * 8;
+      ctx.beginPath();
+      ctx.moveTo(-16, -6);
+      ctx.lineTo(-56, -24 + flap);
+      ctx.lineTo(-42, 12 + flap * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(16, -6);
+      ctx.lineTo(56, -24 + flap);
+      ctx.lineTo(42, 12 + flap * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (transformFruit === 'buddha') {
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, -10, 42, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (transformFruit === 'kitsune') {
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#0ea5e9';
+      ctx.lineWidth = 2.5;
+      for (let i = -2; i <= 2; i++) {
+        ctx.save();
+        ctx.rotate(i * 0.36 + Math.sin(this.worldTime * 6 + i) * 0.1);
+        ctx.beginPath();
+        ctx.ellipse(0, 24, 7, 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    const swing = Math.sin(walkPhase) * 6;
+    const armAtk = attackAnim > 0 ? Math.sin(attackAnim * 28) * 14 : 0;
+
+    // Cloak
+    if (cloakColor) {
+      ctx.fillStyle = cloakColor;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-16, -12, 32, 26);
+      ctx.strokeRect(-16, -12, 32, 26);
+    }
+
+    // Legs (blocky Roblox style)
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.2;
+    ctx.fillStyle = pantsColor;
+    ctx.fillRect(-11, 6 + swing * 0.5, 9, 13);
+    ctx.strokeRect(-11, 6 + swing * 0.5, 9, 13);
+    ctx.fillRect(2, 6 - swing * 0.5, 9, 13);
+    ctx.strokeRect(2, 6 - swing * 0.5, 9, 13);
+
+    // Torso
+    ctx.fillStyle = hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#facc15' : shirtColor);
+    ctx.fillRect(-13, -12, 26, 20);
+    ctx.strokeRect(-13, -12, 26, 20);
+
+    // Arms (blackened if Aura Haki Vũ Trang is ON!)
+    const armColor = auraOn ? '#18181b' : (hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#fde047' : '#fcd5b5'));
+    ctx.fillStyle = armColor;
+    ctx.fillRect(-21, -10 - swing * 0.4, 8, 16);
+    ctx.strokeRect(-21, -10 - swing * 0.4, 8, 16);
+    ctx.fillRect(13, -10 + swing * 0.4 - armAtk, 8, 16);
+    ctx.strokeRect(13, -10 + swing * 0.4 - armAtk, 8, 16);
+
+    if (auraOn) {
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(-21, -10 - swing * 0.4, 8, 16);
+      ctx.strokeRect(13, -10 + swing * 0.4 - armAtk, 8, 16);
+    }
+
+    // Sword in right hand
+    if (swordColor) {
+      ctx.save();
+      ctx.translate(18, -2 - armAtk);
+      ctx.rotate(-0.6 + (attackAnim > 0 ? 1.5 : 0));
+      ctx.fillStyle = auraOn ? '#18181b' : swordColor;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-3, -34, 6, 32);
+      ctx.strokeRect(-3, -34, 6, 32);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(-7, -3, 14, 4);
+      ctx.restore();
+    }
+
+    // Blocky Head
+    ctx.fillStyle = hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#facc15' : '#fde6c4');
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.roundRect(-12, -32, 24, 21, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Hair / Hat
+    if (hatColor) {
+      ctx.fillStyle = hatColor;
+      ctx.beginPath();
+      ctx.roundRect(-15, -38, 30, 10, 3);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = hairColor;
+      ctx.fillRect(-13, -35, 26, 9);
+      ctx.strokeRect(-13, -35, 26, 9);
+    }
+
+    // Expressive eyes
+    const lookX = Math.cos(params.facing) * 2;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-6 + lookX, -23, 3.5, 4.5);
+    ctx.fillRect(2.5 + lookX, -23, 3.5, 4.5);
+    // Determined mouth
+    ctx.fillRect(-4 + lookX, -16, 8, 2);
+
+    ctx.restore();
+  }
+
+  private drawPlayer(ctx: CanvasRenderingContext2D) {
+    const fruit = getFruitById(this.save.fruitId);
+    // Dough Roller Donut visual
+    if (this.isFlying && fruit?.id === 'dough') {
+      ctx.save();
+      ctx.translate(this.px, this.py);
+      ctx.rotate(this.worldTime * 14);
+      ctx.strokeStyle = '#f5deb3';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#fbcfe8';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 1.4);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // Light flight beam
+    if (this.isFlying && fruit?.id === 'light') {
+      ctx.save();
+      ctx.fillStyle = '#fef08a';
+      ctx.strokeStyle = '#eab308';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(this.px, this.py - 12, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    const scale = this.isTransformed
+      ? (fruit?.id === 'buddha' ? 2.15 : fruit?.id === 'dragon' ? 1.85 : 1.35)
+      : 1;
+    const sword = this.save.equippedSlot === 2 ? getSwordById(this.save.swordId) : null;
+
+    // Bright subtle locator ring under player feet so player always pops cleanly
+    ctx.save();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(this.px, this.py + 18, 22 * scale, 10 * scale, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    this.drawBlockyCharacter(ctx, {
+      x: this.px,
+      y: this.py,
+      z: this.jumpZ + (this.isFlying ? 18 : 0),
+      scale,
+      shirtColor: this.save.faction === 'marine' ? '#f8fafc' : '#dc2626',
+      pantsColor: this.save.faction === 'marine' ? '#1d4ed8' : '#1e293b',
+      hairColor: '#1e293b',
+      hatColor: this.save.faction === 'marine' ? '#1d4ed8' : undefined,
+      cloakColor: this.save.faction === 'marine' ? '#2563eb' : '#b91c1c',
+      walkPhase: this.walkPhase,
+      attackAnim: this.attackAnim,
+      hitFlash: this.hitFlash,
+      auraOn: this.save.auraOn,
+      facing: this.pFacing,
+      swordColor: sword?.color,
+      squashX: this.squashX,
+      squashY: this.squashY,
+      alpha: this.isInvisible ? 0.32 : 1,
+      transformFruit: this.isTransformed ? this.save.fruitId : null,
+    });
+  }
+
+  private drawNpc(ctx: CanvasRenderingContext2D, npc: NpcDef) {
+    this.drawBlockyCharacter(ctx, {
+      x: npc.x,
+      y: npc.y,
+      shirtColor: npc.shirtColor,
+      pantsColor: '#1e293b',
+      hairColor: npc.hairColor,
+      hatColor: npc.hatColor,
+      walkPhase: Math.sin(this.worldTime * 1.6 + npc.x) * 0.4,
+      facing: Math.PI / 2,
+    });
+
+    const isNear = Math.hypot(npc.x - this.px, npc.y - this.py) < 92;
+    ctx.save();
+    ctx.textAlign = 'center';
+    // Floating icon badge for key NPCs
+    if (npc.kind === 'quest') {
+      const bob = Math.sin(this.worldTime * 4) * 3;
+      ctx.font = '800 18px "Bricolage Grotesque", sans-serif';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#0f172a';
+      ctx.strokeText('!', npc.x, npc.y - 62 + bob);
+      ctx.fillStyle = '#facc15';
+      ctx.fillText('!', npc.x, npc.y - 62 + bob);
+    } else if (npc.kind === 'fruit_dealer' || npc.kind === 'fruit_gacha') {
+      const bob = Math.sin(this.worldTime * 4 + 1) * 3;
+      ctx.fillStyle = npc.kind === 'fruit_dealer' ? '#a855f7' : '#ec4899';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(npc.x - 8, npc.y - 72 + bob, 16, 16, 4);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.88)';
+    const label = isNear ? `[E] ${npc.roleLabel}` : npc.roleLabel;
+    ctx.strokeText(label, npc.x, npc.y - 45);
+    ctx.fillStyle = isNear ? '#facc15' : '#ffffff';
+    ctx.fillText(label, npc.x, npc.y - 45);
+    ctx.restore();
+  }
+
+  private drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity) {
+    const koAlpha = e.dead ? Math.max(0, e.koTimer / 0.36) : 1;
+    this.drawBlockyCharacter(ctx, {
+      x: e.x,
+      y: e.y + (e.dead ? (1 - koAlpha) * 14 : 0),
+      scale: e.type.scale,
+      shirtColor: e.type.shirtColor,
+      pantsColor: e.type.pantsColor,
+      hairColor: e.type.hairColor,
+      hatColor: e.type.hatColor,
+      walkPhase: e.walkPhase,
+      hitFlash: e.hitFlash,
+      facing: e.facing,
+      swordColor: e.type.hasSword ? '#cbd5e1' : undefined,
+      alpha: koAlpha,
+    });
+
+    if (e.dead) return;
+
+    // Overhead level & HP bar
+    const bw = e.type.isBoss ? 86 : 48;
+    const bh = e.type.isBoss ? 9 : 6;
+    const by = e.y - 44 * e.type.scale;
+    ctx.fillStyle = 'rgba(15,23,42,0.82)';
+    ctx.fillRect(e.x - bw / 2, by, bw, bh);
+    ctx.fillStyle = e.type.isBoss ? '#f59e0b' : '#22c55e';
+    ctx.fillRect(e.x - bw / 2 + 1, by + 1, (bw - 2) * (e.hp / e.maxHp), bh - 2);
+
+    ctx.textAlign = 'center';
+    ctx.font = e.type.isBoss ? '800 12px "Be Vietnam Pro", sans-serif' : '700 10px "Be Vietnam Pro", sans-serif';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(15,23,42,0.85)';
+    const lbl = `Lv.${e.type.level} ${e.type.isBoss ? '★ ' : ''}${e.type.name}`;
+    ctx.strokeText(lbl, e.x, by - 5);
+    ctx.fillStyle = e.type.isBoss ? '#fde047' : '#ffffff';
+    ctx.fillText(lbl, e.x, by - 5);
+
+    if (e.stunTimer > 0) {
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = '700 11px "Be Vietnam Pro", sans-serif';
+      ctx.fillText('ĐÓNG BĂNG / CHOÁNG', e.x, by - 20);
+    }
+  }
+
+  private drawProjectile(ctx: CanvasRenderingContext2D, p: Projectile) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(Math.atan2(p.vy, p.vx));
+    if (p.kind === 'spear') {
+      ctx.fillStyle = p.color;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(p.radius * 1.4, 0);
+      ctx.lineTo(-p.radius, -6);
+      ctx.lineTo(-p.radius, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (p.kind === 'beam_bolt') {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.roundRect(-p.radius * 1.4, -p.radius * 0.55, p.radius * 2.8, p.radius * 1.1, 10);
+      ctx.fill();
+      ctx.fillStyle = p.secondaryColor;
+      ctx.beginPath();
+      ctx.roundRect(-p.radius, -p.radius * 0.25, p.radius * 2, p.radius * 0.5, 6);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.strokeStyle = p.secondaryColor;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawAoe(ctx: CanvasRenderingContext2D, a: ActiveAoe) {
+    const t = Math.max(0, a.life / a.maxLife);
+    ctx.save();
+    ctx.globalAlpha = a.kind === 'telegraph' ? 0.55 : t;
+    if (a.kind === 'telegraph') {
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (a.kind === 'slash') {
+      ctx.strokeStyle = a.color;
+      ctx.lineWidth = 10 * t;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius, this.pFacing - 1.1, this.pFacing + 1.1);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = a.color;
+      ctx.strokeStyle = a.secondaryColor;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius * (a.kind === 'ring' ? 1.15 - t * 0.4 : 1), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
