@@ -1,5 +1,11 @@
 import { sound } from './audio';
 import {
+  drawDragonHybridFrontFeatures,
+  drawDragonHybridWingsAndAura,
+  drawFullDragonBeast,
+  drawKitsuneGiantFox,
+} from './beastRenderers';
+import {
   ADMIN_FULL_AURA_XP,
   ADMIN_FULL_INSTINCT_XP,
   ADMIN_INFINITE_BELI,
@@ -8,6 +14,30 @@ import {
   ADMIN_MAX_STAT_VALUE,
   createDefaultAdminCheats,
 } from './adminHelpers';
+import {
+  ACCESSORY_ITEMS,
+  CONSUMABLE_ITEMS,
+  EXTENDED_INV_STORAGE_KEY,
+  FISH_ITEMS,
+  FRUIT_STORAGE_COST,
+  GEAR_ITEMS,
+  MATERIAL_ITEMS,
+  MAX_FRUIT_STORAGE_CAP,
+  OUTFIT_ITEMS,
+  PREMIUM_ITEMS,
+  RACES,
+  TRINKET_ITEMS,
+  USABLE_ITEMS,
+  addFruitCopyToStorage,
+  addUniqueItem,
+  computeBuildBonuses,
+  createDefaultExtendedInventory,
+  getDragonTierFromFury,
+  getKitsuneTailsCount,
+  increaseFruitStorageCap,
+  parseExtendedInventory,
+  removeFruitCopyFromStorage,
+} from './inventoryData';
 import {
   ENEMY_TYPES,
   FRUITS,
@@ -64,9 +94,12 @@ import type {
   ActiveModal,
   AdminCheatState,
   AuraSkinId,
+  DragonFormTier,
+  DragonVariant,
   EnemyTypeDef,
   EnemyVisualKind,
   EnemyWeaponKind,
+  ExtendedInventoryState,
   Faction,
   FruitDef,
   FruitSkillDef,
@@ -79,6 +112,7 @@ import type {
   MeleeSkillDef,
   NpcDef,
   PlayerSaveData,
+  RaceId,
   SkillKey,
   WeaponSlot,
 } from './types';
@@ -263,6 +297,8 @@ export class GameEngine {
   private hasBoatOwned = false;
   private isFlying = false;
   private isTransformed = false;
+  private dragonFormTier: DragonFormTier = 'none';
+  private extendedInv: ExtendedInventoryState = createDefaultExtendedInventory();
   private isInvisible = false;
   private invisTimer = 0;
   private instinctDodgesLeft = 2;
@@ -320,6 +356,7 @@ export class GameEngine {
 
     this.save = createNewSave('pirate');
     this.stock = this.loadOrCreateStock();
+    this.extendedInv = this.loadExtendedInventory();
 
     // Initialize particle ring buffer once (zero GC per frame)
     for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
@@ -366,6 +403,22 @@ export class GameEngine {
       // ignore
     }
     return fresh;
+  }
+
+  private loadExtendedInventory(): ExtendedInventoryState {
+    try {
+      return parseExtendedInventory(localStorage.getItem(EXTENDED_INV_STORAGE_KEY));
+    } catch {
+      return createDefaultExtendedInventory();
+    }
+  }
+
+  private saveExtendedInventory() {
+    try {
+      localStorage.setItem(EXTENDED_INV_STORAGE_KEY, JSON.stringify(this.extendedInv));
+    } catch {
+      // ignore storage quota errors
+    }
   }
 
   public hasSavedGame(): boolean {
@@ -458,6 +511,7 @@ export class GameEngine {
     this.save.y = Math.round(this.py);
     try {
       localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
+      this.saveExtendedInventory();
       if (notify) this.showToast('Đã lưu tiến trình!');
     } catch {
       if (notify) this.showToast('Không thể lưu game.');
@@ -722,8 +776,9 @@ export class GameEngine {
   }
 
   private syncPlayerDerivedStats(fullHeal = false) {
-    this.maxHp = computeMaxHp(this.save.stats, this.save.level);
-    this.maxEnergy = computeMaxEnergy(this.save.stats, this.save.level);
+    const bonus = computeBuildBonuses(this.extendedInv);
+    this.maxHp = computeMaxHp(this.save.stats, this.save.level) + bonus.hp;
+    this.maxEnergy = computeMaxEnergy(this.save.stats, this.save.level) + bonus.energy;
     if (fullHeal) {
       this.hp = this.maxHp;
       this.ghostHp = this.maxHp;
@@ -1017,12 +1072,23 @@ export class GameEngine {
     }
     this.gachaCooldownEndMs = this.adminCheats.noCooldown ? 0 : Date.now() + 2500;
     const fruit = rollGachaFruit();
+    const res = addFruitCopyToStorage(this.extendedInv, fruit.id);
+    if (!res.ok) {
+      sound.playGacha();
+      this.callbacks.onGachaResult(fruit);
+      this.showToast(
+        `Quay trúng ${fruit.name} nhưng kho đầy (${res.nextCount}/${res.cap})! Mua +1 Fruit Storage trong Túi đồ [I] → Treasure.`,
+      );
+      this.saveGame(false);
+      this.emitHud();
+      return;
+    }
     if (!this.save.storedFruits.includes(fruit.id)) {
       this.save.storedFruits.push(fruit.id);
     }
     sound.playGacha();
     this.callbacks.onGachaResult(fruit);
-    this.showToast(`Bạn quay trúng trái ${fruit.name} (${fruit.viName})!`);
+    this.showToast(`Bạn quay trúng trái ${fruit.name} (${fruit.viName})! (${res.nextCount}/${res.cap})`);
     this.saveGame(false);
     this.emitHud();
   }
@@ -1030,14 +1096,21 @@ export class GameEngine {
   public equipFruit(fruitId: string) {
     const fruit = getFruitById(fruitId);
     if (!fruit) return;
-    if (this.save.fruitId && this.save.fruitId !== fruitId && !this.save.storedFruits.includes(this.save.fruitId)) {
-      this.save.storedFruits.push(this.save.fruitId);
+    if (this.save.fruitId && this.save.fruitId !== fruitId) {
+      const st = addFruitCopyToStorage(this.extendedInv, this.save.fruitId);
+      if (st.ok && !this.save.storedFruits.includes(this.save.fruitId)) {
+        this.save.storedFruits.push(this.save.fruitId);
+      }
     }
-    this.save.storedFruits = this.save.storedFruits.filter((f) => f !== fruitId);
+    const left = removeFruitCopyFromStorage(this.extendedInv, fruitId);
+    if (left === 0) {
+      this.save.storedFruits = this.save.storedFruits.filter((f) => f !== fruitId);
+    }
     this.save.fruitId = fruitId;
     this.save.mastery[fruitId] = this.save.mastery[fruitId] ?? 1;
     this.save.equippedSlot = 4;
     this.isTransformed = false;
+    this.dragonFormTier = 'none';
     this.isFlying = false;
     this.fury = 100;
     sound.playLevelUp();
@@ -1060,6 +1133,7 @@ export class GameEngine {
     }
     this.save.fruitId = null;
     this.isTransformed = false;
+    this.dragonFormTier = 'none';
     this.isFlying = false;
     if (this.save.equippedSlot === 4) this.save.equippedSlot = 1;
     sound.playHit(true);
@@ -1332,14 +1406,21 @@ export class GameEngine {
   public adminEquipAnyFruit(fruitId: string) {
     const fruit = getFruitById(fruitId);
     if (!fruit) return;
-    if (this.save.fruitId && this.save.fruitId !== fruitId && !this.save.storedFruits.includes(this.save.fruitId)) {
-      this.save.storedFruits.push(this.save.fruitId);
+    if (this.save.fruitId && this.save.fruitId !== fruitId) {
+      const st = addFruitCopyToStorage(this.extendedInv, this.save.fruitId);
+      if (st.ok && !this.save.storedFruits.includes(this.save.fruitId)) {
+        this.save.storedFruits.push(this.save.fruitId);
+      }
     }
-    this.save.storedFruits = this.save.storedFruits.filter((f) => f !== fruitId);
+    removeFruitCopyFromStorage(this.extendedInv, fruitId);
+    if ((this.extendedInv.storedFruitCounts[fruitId] ?? 0) === 0) {
+      this.save.storedFruits = this.save.storedFruits.filter((f) => f !== fruitId);
+    }
     this.save.fruitId = fruitId;
     this.save.mastery[fruitId] = Math.max(this.save.mastery[fruitId] ?? 1, ADMIN_MAX_MASTERY);
     this.save.equippedSlot = 4;
     this.isTransformed = false;
+    this.dragonFormTier = 'none';
     this.isFlying = false;
     this.fury = this.maxFury;
     this.skillCooldowns = {};
@@ -1352,13 +1433,18 @@ export class GameEngine {
 
   public adminStoreAllFruits() {
     for (const f of FRUITS) {
-      if (f.id !== this.save.fruitId && !this.save.storedFruits.includes(f.id)) {
-        this.save.storedFruits.push(f.id);
+      if (f.id !== this.save.fruitId) {
+        if ((this.extendedInv.storedFruitCounts[f.id] ?? 0) < 1) {
+          this.extendedInv.storedFruitCounts[f.id] = 1;
+        }
+        if (!this.save.storedFruits.includes(f.id)) {
+          this.save.storedFruits.push(f.id);
+        }
       }
       this.save.mastery[f.id] = Math.max(this.save.mastery[f.id] ?? 1, ADMIN_MAX_MASTERY);
     }
     sound.playGacha();
-    this.showToast(`Admin: Đã thêm tất cả ${FRUITS.length} Trái Ác Quỷ vào túi (Mastery ${ADMIN_MAX_MASTERY})!`);
+    this.showToast(`Admin: Đã thêm tất cả ${FRUITS.length} Trái Ác Quỷ vào kho (Mastery ${ADMIN_MAX_MASTERY})!`);
     this.saveGame(false);
     this.emitHud();
   }
@@ -1366,6 +1452,7 @@ export class GameEngine {
   public adminRemoveFruitFree() {
     this.save.fruitId = null;
     this.isTransformed = false;
+    this.dragonFormTier = 'none';
     this.isFlying = false;
     if (this.save.equippedSlot === 4) this.save.equippedSlot = 1;
     this.showToast('Admin: Đã xóa Trái Ác Quỷ (miễn phí)!');
@@ -1484,6 +1571,130 @@ export class GameEngine {
     this.spawnBurst(this.px + 65, this.py, f.color, 18, 160, 'ring');
     sound.playGacha();
     this.showToast(`Admin: Đã thả trái ${f.name} ngay cạnh bạn!`);
+    this.emitHud();
+  }
+
+  // --- DRAGON REWORK, KITSUNE & 5-TAB INVENTORY ACTIONS ---
+
+  public setDragonVariant(variant: DragonVariant) {
+    this.extendedInv.dragonVariant = variant;
+    this.saveExtendedInventory();
+    this.showToast(
+      variant === 'eastern'
+        ? 'Dragon Rework: Đã chọn Rồng Phương Đông (thân dài, mây sấm)!'
+        : 'Dragon Rework: Đã chọn Rồng Phương Tây (cánh dơi khổng lồ, 4 chân)!',
+    );
+    this.emitHud();
+  }
+
+  public upgradeFruitStorage(delta = 1, free = false) {
+    if (this.extendedInv.fruitStorageCap >= MAX_FRUIT_STORAGE_CAP) {
+      this.showToast(`Fruit Storage đã đạt giới hạn tối đa ${MAX_FRUIT_STORAGE_CAP}!`);
+      return;
+    }
+    if (!free && !this.adminCheats.infiniteBeli) {
+      const cost = FRUIT_STORAGE_COST * Math.max(1, delta);
+      if (this.save.beli < cost) {
+        this.showToast(`Cần $${formatBeli(cost)} Beli để mở rộng +${delta} Fruit Storage!`);
+        return;
+      }
+      this.save.beli -= cost;
+    }
+    const nextCap = increaseFruitStorageCap(this.extendedInv, delta);
+    this.saveExtendedInventory();
+    sound.playCoin();
+    this.showToast(`Đã nâng Fruit Storage lên ${nextCap}/${MAX_FRUIT_STORAGE_CAP} trái mỗi loại!`);
+    this.emitHud();
+  }
+
+  public equipAccessory(id: string | null) {
+    if (id && !this.extendedInv.unlockedAccessories.includes(id)) return;
+    this.extendedInv.equippedAccessoryId = id;
+    this.syncPlayerDerivedStats(false);
+    this.saveExtendedInventory();
+    const acc = ACCESSORY_ITEMS.find((a) => a.id === id);
+    this.showToast(acc ? `Đã mặc phụ kiện ${acc.name} (${acc.viName})!` : 'Đã tháo phụ kiện.');
+    this.emitHud();
+  }
+
+  public equipTrinket(id: string | null) {
+    if (id && !this.extendedInv.unlockedTrinkets.includes(id)) return;
+    this.extendedInv.equippedTrinketId = id;
+    this.syncPlayerDerivedStats(false);
+    this.saveExtendedInventory();
+    const tr = TRINKET_ITEMS.find((t) => t.id === id);
+    this.showToast(tr ? `Đã đeo trang sức ${tr.name}!` : 'Đã tháo trang sức.');
+    this.emitHud();
+  }
+
+  public setRace(raceId: RaceId) {
+    if (!this.extendedInv.unlockedRaces.includes(raceId)) return;
+    this.extendedInv.raceId = raceId;
+    this.syncPlayerDerivedStats(false);
+    this.saveExtendedInventory();
+    const race = RACES.find((r) => r.id === raceId);
+    this.showToast(`Đã chuyển chủng tộc sang ${race?.name ?? raceId}!`);
+    this.emitHud();
+  }
+
+  public useConsumable(id: string) {
+    const cnt = this.extendedInv.consumableCounts[id] ?? 0;
+    if (cnt <= 0) return;
+    if (id === 'health_potion') {
+      this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.5));
+      this.ghostHp = this.hp;
+      this.showToast('Đã dùng Thuốc hồi máu (+50% HP)!');
+    } else if (id === 'energy_potion') {
+      this.energy = this.maxEnergy;
+      this.showToast('Đã dùng Thuốc hồi năng lượng (100% EN)!');
+    } else if (id === 'fury_elixir') {
+      this.fury = this.maxFury;
+      this.spawnBurst(this.px, this.py, '#f97316', 24, 180, 'ring');
+      this.showToast('Đã dùng Tinh chất Nộ — Thanh Nộ / 3 Đuôi đầy 100%!');
+    } else {
+      const def = CONSUMABLE_ITEMS.find((c) => c.id === id);
+      this.showToast(`Đã kích hoạt ${def?.name ?? id}!`);
+    }
+    this.extendedInv.consumableCounts[id] = cnt - 1;
+    if (this.extendedInv.consumableCounts[id] <= 0) delete this.extendedInv.consumableCounts[id];
+    sound.playLevelUp();
+    this.saveExtendedInventory();
+    this.emitHud();
+  }
+
+  public adminFillFury() {
+    this.fury = this.maxFury;
+    sound.playLevelUp();
+    this.spawnBurst(this.px, this.py, '#ef4444', 24, 190, 'ring');
+    this.showToast('Admin: Đã làm đầy thanh Nộ / 3 Đuôi (100%) — nhấn [V] để biến hình!');
+    this.emitHud();
+  }
+
+  public adminUnlockAllInventory() {
+    for (const r of RACES) {
+      if (!this.extendedInv.unlockedRaces.includes(r.id)) this.extendedInv.unlockedRaces.push(r.id);
+    }
+    for (const a of ACCESSORY_ITEMS) {
+      const res = addUniqueItem(this.extendedInv.unlockedAccessories, a.id);
+      this.extendedInv.unlockedAccessories = res.list;
+    }
+    for (const t of TRINKET_ITEMS) {
+      const res = addUniqueItem(this.extendedInv.unlockedTrinkets, t.id);
+      this.extendedInv.unlockedTrinkets = res.list;
+    }
+    for (const o of OUTFIT_ITEMS) {
+      const res = addUniqueItem(this.extendedInv.unlockedOutfits, o.id);
+      this.extendedInv.unlockedOutfits = res.list;
+    }
+    for (const g of GEAR_ITEMS) this.extendedInv.gearCounts[g.id] = 1;
+    for (const c of CONSUMABLE_ITEMS) this.extendedInv.consumableCounts[c.id] = Math.max(this.extendedInv.consumableCounts[c.id] ?? 0, 10);
+    for (const pr of PREMIUM_ITEMS) this.extendedInv.premiumCounts[pr.id] = Math.max(this.extendedInv.premiumCounts[pr.id] ?? 0, 5);
+    for (const u of USABLE_ITEMS) this.extendedInv.usableCounts[u.id] = Math.max(this.extendedInv.usableCounts[u.id] ?? 0, 20);
+    for (const m of MATERIAL_ITEMS) this.extendedInv.materialCounts[m.id] = Math.max(this.extendedInv.materialCounts[m.id] ?? 0, 15);
+    for (const fi of FISH_ITEMS) this.extendedInv.fishCounts[fi.id] = Math.max(this.extendedInv.fishCounts[fi.id] ?? 0, 8);
+    this.saveExtendedInventory();
+    sound.playLevelUp();
+    this.showToast('Admin: Đã mở khóa Full Tủ đồ, Phụ kiện, Chủng tộc, Cá & Nguyên liệu!');
     this.emitHud();
   }
 
@@ -1715,13 +1926,18 @@ export class GameEngine {
     // Priority 1: Ground Devil Fruit drop
     const drop = this.findNearbyFruitDrop();
     if (drop) {
+      const fruit = getFruitById(drop.fruitId);
+      const res = addFruitCopyToStorage(this.extendedInv, drop.fruitId);
+      if (!res.ok) {
+        this.showToast(`Kho đầy ${fruit?.name} (${res.nextCount}/${res.cap})! Mua +1 Fruit Storage để nhặt thêm.`);
+        return;
+      }
       this.fruitDrops = this.fruitDrops.filter((d) => d.id !== drop.id);
       if (!this.save.storedFruits.includes(drop.fruitId)) {
         this.save.storedFruits.push(drop.fruitId);
       }
-      const fruit = getFruitById(drop.fruitId);
       sound.playGacha();
-      this.showToast(`Đã nhặt được trái ${fruit?.name} (${fruit?.viName}) vào Túi đồ [I]!`);
+      this.showToast(`Đã nhặt được trái ${fruit?.name} (${fruit?.viName}) vào Kho báu (${res.nextCount}/${res.cap})!`);
       this.saveGame(false);
       this.emitHud();
       return;
@@ -2134,16 +2350,78 @@ export class GameEngine {
       return;
     }
 
-    // Transform (Buddha Z / Kitsune V / Dragon V)
+    // Transform (Buddha Z / Kitsune 3-Tail V / Dragon Rework Hybrid & Full V)
     if (skill.kind === 'transform') {
+      if (fruit.id === 'dragon') {
+        const tier = getDragonTierFromFury(this.fury);
+        if (this.isTransformed) {
+          if (this.dragonFormTier === 'hybrid' && tier === 'full') {
+            this.dragonFormTier = 'full';
+            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.8);
+            this.spawnBurst(this.px, this.py, '#ef4444', 38, 300, 'ring');
+            sound.playSkill('heavy');
+            this.showToast(
+              this.extendedInv.dragonVariant === 'eastern'
+                ? 'HÓA RỒNG PHƯƠNG ĐÔNG (FULL FORM)!'
+                : 'HÓA RỒNG PHƯƠNG TÂY (FULL FORM)!',
+            );
+            this.emitHud();
+            return;
+          }
+          this.isTransformed = false;
+          this.dragonFormTier = 'none';
+          this.showToast('Đã tắt biến hình Rồng.');
+          this.emitHud();
+          return;
+        }
+        if (tier === 'none') {
+          this.showToast('Cần thanh Nộ ≥ 40% (Cam) để hóa Dạng Lai hoặc 100% (Đỏ) để hóa Rồng Toàn Phần!');
+          return;
+        }
+        this.isTransformed = true;
+        this.dragonFormTier = tier;
+        this.inBoat = false;
+        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.7);
+        this.spawnBurst(this.px, this.py, tier === 'full' ? '#ef4444' : '#f97316', 36, 290, 'ring');
+        sound.playSkill('heavy');
+        this.showToast(
+          tier === 'full'
+            ? this.extendedInv.dragonVariant === 'eastern'
+              ? 'HÓA RỒNG PHƯƠNG ĐÔNG (EASTERN DRAGON)!'
+              : 'HÓA RỒNG PHƯƠNG TÂY (WESTERN DRAGON)!'
+            : 'HÓA DẠNG LAI (DRAGON HYBRID FORM)! Đầy Nộ Đỏ để lên Full Form!',
+        );
+        this.emitHud();
+        return;
+      }
+
+      if (fruit.id === 'kitsune') {
+        if (this.isTransformed) {
+          this.isTransformed = false;
+          this.showToast('Đã tắt biến hình Kitsune.');
+          this.emitHud();
+          return;
+        }
+        const tails = getKitsuneTailsCount(this.fury);
+        if (tails < 3) {
+          this.showToast(`Cần tích đủ 3/3 Đuôi cầu vồng để hóa thân Kitsune! (Hiện tại: ${tails}/3)`);
+          return;
+        }
+        this.isTransformed = true;
+        this.dragonFormTier = 'none';
+        this.inBoat = false;
+        this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.7);
+        this.spawnBurst(this.px, this.py, '#22d3ee', 38, 290, 'ring');
+        sound.playSkill('heavy');
+        this.showToast('LINH THÚ HỒ LY 5 ĐUÔI! Chạy lướt siêu tốc trên mặt nước!');
+        this.emitHud();
+        return;
+      }
+
       if (this.isTransformed) {
         this.isTransformed = false;
         this.showToast(`Đã tắt biến hình ${fruit.viName}.`);
         this.emitHud();
-        return;
-      }
-      if (fruit.hasFury && this.fury < 40) {
-        this.showToast('Cần ít nhất 40% thanh Nộ (Fury) để biến hình!');
         return;
       }
       this.isTransformed = true;
@@ -2502,6 +2780,7 @@ export class GameEngine {
         this.fury = Math.max(0, this.fury - dt * 3.8);
         if (this.fury <= 0) {
           this.isTransformed = false;
+          this.dragonFormTier = 'none';
           this.showToast('Hết thanh Nộ! Đã trở về hình dạng bình thường.');
         }
       } else {
@@ -2619,9 +2898,13 @@ export class GameEngine {
           this.spawnBurst(this.px, this.py + 8, fruit.color, 2, 40, fruit.id === 'ice' ? 'square' : 'circle');
         }
       } else if (this.isTransformed && fruit?.id === 'kitsune') {
-        speed = 365;
+        speed = 410;
       } else if (!isLandPoint(this.px, this.py) && !this.canWalkOnWater()) {
         speed = 115; // Swimming slow
+      }
+      const speedBonusPct = computeBuildBonuses(this.extendedInv).speedPct;
+      if (speedBonusPct > 0) {
+        speed *= 1 + speedBonusPct / 100;
       }
       if (this.adminCheats.speedBoost) {
         speed *= 2.2;
@@ -3265,7 +3548,8 @@ export class GameEngine {
     skillSource?: 'fruit' | 'melee' | 'sword' | 'gun',
   ) {
     if (e.dead) return;
-    const dmg = Math.max(1, Math.round(amount));
+    const bonusDmgPct = computeBuildBonuses(this.extendedInv).damagePct;
+    const dmg = Math.max(1, Math.round(amount * (1 + bonusDmgPct / 100)));
     e.hp -= dmg;
     e.hitFlash = 1;
     this.spawnFloatingText(e.x + (Math.random() - 0.5) * 20, e.y - 28, `${dmg}`, color, heavy ? 20 : 15);
@@ -3596,6 +3880,22 @@ export class GameEngine {
       activeFruitStock: this.stock,
       gachaCooldownSec: Math.max(0, Math.ceil((this.gachaCooldownEndMs - Date.now()) / 1000)),
       adminCheats: { ...this.adminCheats },
+      dragonVariant: this.extendedInv.dragonVariant,
+      dragonFormTier: this.dragonFormTier,
+      extendedInv: {
+        ...this.extendedInv,
+        storedFruitCounts: { ...this.extendedInv.storedFruitCounts },
+        unlockedRaces: [...this.extendedInv.unlockedRaces],
+        unlockedAccessories: [...this.extendedInv.unlockedAccessories],
+        unlockedTrinkets: [...this.extendedInv.unlockedTrinkets],
+        unlockedOutfits: [...this.extendedInv.unlockedOutfits],
+        gearCounts: { ...this.extendedInv.gearCounts },
+        consumableCounts: { ...this.extendedInv.consumableCounts },
+        premiumCounts: { ...this.extendedInv.premiumCounts },
+        materialCounts: { ...this.extendedInv.materialCounts },
+        usableCounts: { ...this.extendedInv.usableCounts },
+        fishCounts: { ...this.extendedInv.fishCounts },
+      },
     });
     void fruit;
   }
@@ -4828,26 +5128,20 @@ export class GameEngine {
       ctx.stroke();
     }
 
-    // Beast Transformation Visuals
-    if (transformFruit === 'dragon') {
-      ctx.fillStyle = '#dc2626';
-      ctx.strokeStyle = '#450a0a';
-      ctx.lineWidth = 3;
-      const flap = Math.sin(this.worldTime * 7) * 8;
-      ctx.beginPath();
-      ctx.moveTo(-16, -6);
-      ctx.lineTo(-56, -24 + flap);
-      ctx.lineTo(-42, 12 + flap * 0.5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(16, -6);
-      ctx.lineTo(56, -24 + flap);
-      ctx.lineTo(42, 12 + flap * 0.5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+    // Beast Transformation Visuals (Hybrid Dragon Wings + Buddha Halo)
+    if (transformFruit === 'dragon_hybrid' || transformFruit === 'dragon') {
+      drawDragonHybridWingsAndAura({
+        ctx,
+        x: 0,
+        y: 0,
+        z: 0,
+        facing: params.facing,
+        walkPhase,
+        worldTime: this.worldTime,
+        hitFlash,
+        alpha,
+        auraSkin,
+      });
     } else if (transformFruit === 'buddha') {
       ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
       ctx.strokeStyle = '#f59e0b';
@@ -4856,19 +5150,6 @@ export class GameEngine {
       ctx.arc(0, -10, 42, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-    } else if (transformFruit === 'kitsune') {
-      ctx.fillStyle = '#f8fafc';
-      ctx.strokeStyle = '#0ea5e9';
-      ctx.lineWidth = 2.5;
-      for (let i = -2; i <= 2; i++) {
-        ctx.save();
-        ctx.rotate(i * 0.36 + Math.sin(this.worldTime * 6 + i) * 0.1);
-        ctx.beginPath();
-        ctx.ellipse(0, 24, 7, 22, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
     }
 
     const swing = Math.sin(walkPhase) * 6;
@@ -5232,6 +5513,20 @@ export class GameEngine {
       ctx.fillRect(-4 + lookX, -16, 8, 2);
     }
 
+    if (transformFruit === 'dragon_hybrid' || transformFruit === 'dragon') {
+      drawDragonHybridFrontFeatures({
+        ctx,
+        x: 0,
+        y: 0,
+        z: 0,
+        facing: params.facing,
+        walkPhase,
+        worldTime: this.worldTime,
+        hitFlash,
+        alpha,
+        auraSkin,
+      });
+    }
     ctx.restore();
   }
 
@@ -5270,8 +5565,45 @@ export class GameEngine {
       return;
     }
 
+    // Bespoke Full Dragon Rework (Eastern serpentine / Western winged wyvern)
+    if (this.isTransformed && fruit?.id === 'dragon' && this.dragonFormTier === 'full') {
+      drawFullDragonBeast(
+        {
+          ctx,
+          x: this.px,
+          y: this.py,
+          z: this.jumpZ + 18,
+          facing: this.pFacing,
+          walkPhase: this.walkPhase,
+          worldTime: this.worldTime,
+          hitFlash: this.hitFlash,
+          alpha: this.isInvisible ? 0.32 : 1,
+          auraSkin: this.save.auraSkin,
+        },
+        this.extendedInv.dragonVariant,
+      );
+      return;
+    }
+
+    // Bespoke Kitsune Giant 5-Tailed Fox (Deep blue + cyan markings + purple saddle + red halo & ribbons)
+    if (this.isTransformed && fruit?.id === 'kitsune') {
+      drawKitsuneGiantFox({
+        ctx,
+        x: this.px,
+        y: this.py,
+        z: this.jumpZ,
+        facing: this.pFacing,
+        walkPhase: this.walkPhase,
+        worldTime: this.worldTime,
+        hitFlash: this.hitFlash,
+        alpha: this.isInvisible ? 0.32 : 1,
+        auraSkin: this.save.auraSkin,
+      });
+      return;
+    }
+
     const scale = this.isTransformed
-      ? (fruit?.id === 'buddha' ? 2.15 : fruit?.id === 'dragon' ? 1.85 : 1.35)
+      ? (fruit?.id === 'buddha' ? 2.15 : fruit?.id === 'dragon' ? 1.18 : 1.35)
       : 1;
     const sword = this.save.equippedSlot === 2 ? getSwordById(this.save.swordId) : null;
 
@@ -5339,7 +5671,12 @@ export class GameEngine {
       squashX: this.squashX * (chargePose ? 1 + chargePose.ratio * 0.08 : 1),
       squashY: this.squashY * (chargePose ? 1 - chargePose.ratio * 0.08 : 1),
       alpha: this.isInvisible ? 0.32 : 1,
-      transformFruit: this.isTransformed ? this.save.fruitId : null,
+      transformFruit:
+        this.isTransformed && this.save.fruitId === 'dragon' && this.dragonFormTier === 'hybrid'
+          ? 'dragon_hybrid'
+          : this.isTransformed
+            ? this.save.fruitId
+            : null,
     });
 
     // Signature layered elemental energy orb offset clearly ahead/above hands while holding a Fruit or Melee skill!

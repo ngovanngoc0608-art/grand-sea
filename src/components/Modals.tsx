@@ -14,8 +14,9 @@ import {
   getMeleeById,
 } from '../game/data';
 import { AURA_SKINS, formatBeli, getAuraSkinMeta, getGachaCost } from '../game/rules';
-import type { ActiveModal, AuraSkinId, FruitDef, HudSnapshot, MeleeDef, PlayerSaveData } from '../game/types';
+import type { ActiveModal, AuraSkinId, DragonVariant, FruitDef, HudSnapshot, MeleeDef, PlayerSaveData, RaceId } from '../game/types';
 import { FruitArtwork } from './FruitArtwork';
+import { InventoryModal } from './InventoryModal';
 import { SeaMapShapes } from './SeaMapShapes';
 
 interface ModalsProps {
@@ -38,6 +39,12 @@ interface ModalsProps {
   onSetAuraSkin: (skin: AuraSkinId) => void;
   onSetRespawn: (islandId: string) => void;
   onWarpIsland: (islandId: string) => void;
+  onSetDragonVariant: (variant: DragonVariant) => void;
+  onUpgradeFruitStorage: (delta?: number) => void;
+  onEquipAccessory: (id: string | null) => void;
+  onEquipTrinket: (id: string | null) => void;
+  onSetRace: (race: RaceId) => void;
+  onUseConsumable: (id: string) => void;
 }
 
 function ModalShell({
@@ -210,94 +217,24 @@ export function Modals(props: ModalsProps) {
     );
   }
 
-  // 2. INVENTORY / BAG
+  // 2. 5-TAB INVENTORY (Backpack / Treasure / Wardrobe / Stash / Build)
   if (modal.type === 'inventory') {
-    const equippedFruit = getFruitById(hud.fruitId);
     return (
-      <ModalShell
-        title="Túi Đồ & Trái Ác Quỷ"
-        subtitle={`Beli: $${formatBeli(hud.beli)} · Bounty: ${formatBeli(hud.bounty)}`}
+      <InventoryModal
+        hud={hud}
         onClose={onClose}
-      >
-        <div className="space-y-5">
-          <div>
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">Trái đang ăn</h3>
-            {equippedFruit ? (
-              <div className="flex items-center gap-4 p-3 rounded-xl border-2 border-slate-900 bg-white">
-                <FruitArtwork fruitId={equippedFruit.id} size={72} />
-                <div className="flex-1 min-w-0">
-                  <div className="font-display font-extrabold text-base">
-                    {equippedFruit.name} ({equippedFruit.viName})
-                  </div>
-                  <div className="text-xs font-bold text-slate-500">
-                    {FRUIT_RARITY_META[equippedFruit.rarity].label} · Mastery: {Math.floor(hud.mastery[equippedFruit.id] ?? 1)}
-                  </div>
-                  <p className="text-xs text-slate-600 mt-1">{equippedFruit.passive}</p>
-                </div>
-              </div>
-            ) : (
-              <div className="text-sm text-slate-600 p-3 rounded-xl border border-dashed border-slate-400 bg-slate-100">
-                Bạn chưa ăn Trái Ác Quỷ nào (có thể bơi an toàn dưới nước).
-              </div>
-            )}
-          </div>
-
-          <div>
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">
-              Trái Ác Quỷ đã cất ({hud.storedFruits.length})
-            </h3>
-            {hud.storedFruits.length === 0 ? (
-              <p className="text-xs text-slate-500">Chưa có trái nào trong kho. Quay Gacha hoặc nhặt dưới gốc cây!</p>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {hud.storedFruits.map((fid) => {
-                  const f = getFruitById(fid);
-                  if (!f) return null;
-                  return (
-                    <div key={fid} className="p-2.5 rounded-xl border-2 border-slate-800 bg-white flex flex-col items-center gap-2">
-                      <FruitArtwork fruitId={f.id} size={64} />
-                      <div className="text-center">
-                        <div className="text-xs font-extrabold">{f.name}</div>
-                        <div className="text-[11px] font-bold" style={{ color: FRUIT_RARITY_META[f.rarity].color }}>
-                          {FRUIT_RARITY_META[f.rarity].label}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => props.onEquipFruit(f.id)}
-                        className="w-full py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs border border-slate-900 cursor-pointer"
-                      >
-                        Ăn trái này
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div>
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">Võ thuật & Haki đã học</h3>
-            <div className="flex flex-wrap gap-2 text-xs font-bold">
-              {hud.unlockedMelees.map((mid) => (
-                <button
-                  key={mid}
-                  type="button"
-                  onClick={() => props.onBuyMelee(mid)}
-                  className={`px-3 py-1.5 rounded-lg border border-slate-900 cursor-pointer ${
-                    hud.meleeId === mid ? 'bg-amber-400 text-slate-950' : 'bg-white text-slate-800'
-                  }`}
-                >
-                  {getMeleeById(mid).name}
-                </button>
-              ))}
-              {hud.hasAirJump && <span className="px-3 py-1.5 rounded-lg bg-sky-100 text-sky-900 border border-sky-300">Air Jump</span>}
-              {hud.hasAura && <span className="px-3 py-1.5 rounded-lg bg-slate-900 text-white">Aura (Haki Vũ Trang)</span>}
-              {hud.hasInstinct && <span className="px-3 py-1.5 rounded-lg bg-indigo-100 text-indigo-900 border border-indigo-300">Instinct (Quan Sát)</span>}
-            </div>
-          </div>
-        </div>
-      </ModalShell>
+        onEquipFruit={props.onEquipFruit}
+        onBuySword={props.onBuySword}
+        onBuyGun={props.onBuyGun}
+        onBuyMelee={props.onBuyMelee}
+        onSetAuraSkin={props.onSetAuraSkin}
+        onSetDragonVariant={props.onSetDragonVariant}
+        onUpgradeFruitStorage={props.onUpgradeFruitStorage}
+        onEquipAccessory={props.onEquipAccessory}
+        onEquipTrinket={props.onEquipTrinket}
+        onSetRace={props.onSetRace}
+        onUseConsumable={props.onUseConsumable}
+      />
     );
   }
 

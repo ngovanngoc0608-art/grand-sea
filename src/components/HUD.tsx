@@ -20,8 +20,9 @@ import {
   getSwordById,
 } from '../game/data';
 import { hasAnyAdminCheatActive } from '../game/adminHelpers';
+import { getKitsuneTailsCount } from '../game/inventoryData';
 import { formatBeli, getAuraSkinMeta, getMasteryForFruitOrMelee } from '../game/rules';
-import type { ActiveModal, HudSnapshot, SkillKey, WeaponSlot } from '../game/types';
+import type { ActiveModal, DragonVariant, HudSnapshot, SkillKey, WeaponSlot } from '../game/types';
 import { FruitArtwork } from './FruitArtwork';
 import { SeaMapShapes } from './SeaMapShapes';
 
@@ -42,6 +43,7 @@ interface HUDProps {
   userName: string | null;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onOpenAdmin: () => void;
+  onSetDragonVariant: (variant: DragonVariant) => void;
 }
 
 export function HUD({
@@ -61,6 +63,7 @@ export function HUD({
   userName,
   onOpenAuth,
   onOpenAdmin,
+  onSetDragonVariant,
 }: HUDProps) {
   const fruit = getFruitById(hud.fruitId);
   const melee = getMeleeById(hud.meleeId);
@@ -319,8 +322,86 @@ export function HUD({
             </span>
           </div>
 
-          {/* Fury Meter (Dragon / Kitsune only) */}
-          {fruit?.hasFury && (
+          {/* Fury Meter (Dragon Rework 2-Tier + East/West OR Kitsune 3-Tail Rainbow) */}
+          {fruit?.hasFury && fruit.id === 'dragon' && (
+            <div className="mb-1 space-y-1">
+              <div className="relative h-3 bg-slate-800 rounded-md overflow-hidden border border-slate-950">
+                <div
+                  className="absolute inset-y-0 left-0 transition-all"
+                  style={{
+                    width: `${furyPct}%`,
+                    background: furyPct >= 100 ? 'linear-gradient(90deg,#f97316,#ef4444)' : '#f97316',
+                  }}
+                />
+                <span className="relative z-10 text-[9px] font-extrabold flex items-center justify-between px-1.5 h-full hud-outline">
+                  <span>{furyPct >= 100 ? 'NỘ ĐỎ · FULL' : furyPct >= 40 ? 'NỘ CAM · LAI' : 'NỘ RỒNG'}</span>
+                  <span className="font-mono-num">{Math.round(furyPct)}%</span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1 text-[9px] font-extrabold pointer-events-auto">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => { e.currentTarget.blur(); onSetDragonVariant('eastern'); }}
+                  className={`flex-1 py-0.5 rounded border cursor-pointer ${
+                    hud.dragonVariant === 'eastern'
+                      ? 'bg-red-600 text-white border-amber-300'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Đông
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => { e.currentTarget.blur(); onSetDragonVariant('western'); }}
+                  className={`flex-1 py-0.5 rounded border cursor-pointer ${
+                    hud.dragonVariant === 'western'
+                      ? 'bg-red-600 text-white border-amber-300'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Tây
+                </button>
+              </div>
+            </div>
+          )}
+
+          {fruit?.hasFury && fruit.id === 'kitsune' && (() => {
+            const tails = getKitsuneTailsCount(hud.fury);
+            const fullRainbow = tails >= 3;
+            return (
+              <div className="mb-1 space-y-0.5">
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3].map((idx) => {
+                    const lit = tails >= idx;
+                    return (
+                      <div
+                        key={idx}
+                        className="flex-1 h-2.5 rounded-md border border-slate-950 overflow-hidden bg-slate-800"
+                      >
+                        <div
+                          className="h-full transition-all"
+                          style={{
+                            width: lit ? '100%' : `${Math.max(0, Math.min(100, (hud.fury - (idx - 1) * 33.33) * 3))}%`,
+                            background: fullRainbow
+                              ? 'linear-gradient(90deg,#06b6d4,#8b5cf6,#ec4899,#facc15)'
+                              : '#06b6d4',
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="text-[9px] font-extrabold flex items-center justify-between text-cyan-300">
+                  <span>{fullRainbow ? 'CẦU VỒNG · ĐỦ 3 ĐUÔI' : 'ĐUÔI KITSUNE'}</span>
+                  <span className="font-mono-num">{tails}/3</span>
+                </div>
+              </div>
+            );
+          })()}
+
+          {fruit?.hasFury && fruit.id !== 'dragon' && fruit.id !== 'kitsune' && (
             <div className="relative h-2.5 bg-slate-800 rounded-md overflow-hidden border border-slate-950 mb-1">
               <div className="absolute inset-y-0 left-0 bg-orange-500 transition-all" style={{ width: `${furyPct}%` }} />
               <span className="sr-only">Fury {hud.fury}%</span>

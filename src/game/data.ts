@@ -862,15 +862,15 @@ export const FRUITS: FruitDef[] = [
       {
         key: 'V',
         name: 'Transformation',
-        description: 'Hóa Cửu Vĩ Hồ khi đầy thanh Nộ (chạy trên mặt nước)',
-        masteryReq: 130,
+        description: 'Tích đủ 3 đuôi (cầu vồng) hóa Linh Thú Hồ Ly 5 đuôi khổng lồ chạy trên mặt nước',
+        masteryReq: 300,
         cooldown: 3,
         energyCost: 30,
         damageMult: 0,
         range: 0,
         radius: 0,
         kind: 'transform',
-        color: '#38bdf8',
+        color: '#22d3ee',
         secondaryColor: '#f8fafc',
       },
       {

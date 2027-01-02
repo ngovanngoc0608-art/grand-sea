@@ -41,6 +41,10 @@ export interface AdminActions {
   respawnAllBosses: () => void;
   killNearbyEnemies: () => void;
   spawnFruitDropHere: (fruitId?: string) => void;
+  setDragonVariant: (variant: 'eastern' | 'western') => void;
+  fillFury: () => void;
+  upgradeFruitStorage: (delta: number) => void;
+  unlockAllInventory: () => void;
 }
 
 interface AdminModalProps {
@@ -455,6 +459,35 @@ export function AdminModal({ open, unlocked, hud, actions, onUnlock, onLock, onC
 
                   {/* World quick tools */}
                   <section className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={actions.fillFury}
+                      className="px-3 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold text-xs border-2 border-slate-900 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Flame className="w-3.5 h-3.5" />
+                      <span>Đầy Nộ / 3 Đuôi (100%)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => actions.setDragonVariant(hud.dragonVariant === 'eastern' ? 'western' : 'eastern')}
+                      className="px-3 py-2 rounded-xl bg-red-700 hover:bg-red-600 text-amber-200 font-extrabold text-xs border-2 border-slate-900 cursor-pointer"
+                    >
+                      Rồng: {hud.dragonVariant === 'eastern' ? 'Phương Đông ⇄' : 'Phương Tây ⇄'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => actions.upgradeFruitStorage(10)}
+                      className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs border-2 border-slate-900 cursor-pointer"
+                    >
+                      +10 Fruit Storage ({hud.extendedInv.fruitStorageCap}/999)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={actions.unlockAllInventory}
+                      className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs border-2 border-slate-900 cursor-pointer"
+                    >
+                      Mở Full Tủ đồ / Phụ kiện
+                    </button>
                     <button
                       type="button"
                       onClick={() => actions.spawnFruitDropHere()}

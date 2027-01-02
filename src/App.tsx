@@ -222,6 +222,10 @@ export default function App() {
     respawnAllBosses: () => engineRef.current?.adminRespawnAllBosses(),
     killNearbyEnemies: () => engineRef.current?.adminKillNearbyEnemies(),
     spawnFruitDropHere: (id) => engineRef.current?.adminSpawnFruitDropHere(id),
+    setDragonVariant: (v) => engineRef.current?.setDragonVariant(v),
+    fillFury: () => engineRef.current?.adminFillFury(),
+    upgradeFruitStorage: (delta) => engineRef.current?.upgradeFruitStorage(delta, true),
+    unlockAllInventory: () => engineRef.current?.adminUnlockAllInventory(),
   };
 
   const handleAuthenticated = async (info: {
@@ -355,6 +359,7 @@ export default function App() {
           userName={displayUserName}
           onOpenAuth={openAuth}
           onOpenAdmin={openAdmin}
+          onSetDragonVariant={(v) => engineRef.current?.setDragonVariant(v)}
           onSelectSlot={(slot) => engineRef.current?.selectWeaponSlot(slot)}
           onSkillDown={(key) => engineRef.current?.beginSkillCharge(key)}
           onSkillUp={(key) => engineRef.current?.releaseSkillCharge(key)}
@@ -392,6 +397,12 @@ export default function App() {
           onSetAuraSkin={(skin) => engineRef.current?.setAuraSkin(skin)}
           onSetRespawn={(isl) => engineRef.current?.setRespawnIsland(isl)}
           onWarpIsland={(isl) => engineRef.current?.warpToIsland(isl)}
+          onSetDragonVariant={(v) => engineRef.current?.setDragonVariant(v)}
+          onUpgradeFruitStorage={(d) => engineRef.current?.upgradeFruitStorage(d)}
+          onEquipAccessory={(id) => engineRef.current?.equipAccessory(id)}
+          onEquipTrinket={(id) => engineRef.current?.equipTrinket(id)}
+          onSetRace={(r) => engineRef.current?.setRace(r)}
+          onUseConsumable={(id) => engineRef.current?.useConsumable(id)}
         />
       )}
 

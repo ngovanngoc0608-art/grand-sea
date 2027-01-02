@@ -477,6 +477,9 @@ export interface HudSnapshot {
   activeFruitStock: FruitStockState;
   gachaCooldownSec: number;
   adminCheats: AdminCheatState;
+  dragonVariant: DragonVariant;
+  dragonFormTier: DragonFormTier;
+  extendedInv: ExtendedInventoryState;
 }
 
 export interface AdminCheatState {
@@ -487,4 +490,30 @@ export interface AdminCheatState {
   speedBoost: boolean;
   unlockAllMastery: boolean;
 }
+
+export type DragonVariant = 'eastern' | 'western';
+export type DragonFormTier = 'none' | 'hybrid' | 'full';
+export type RaceId = 'human' | 'shark' | 'angel' | 'rabbit' | 'cyborg' | 'ghoul';
+export type InventoryTab = 'backpack' | 'treasure' | 'wardrobe' | 'stash' | 'build';
+
+export interface ExtendedInventoryState {
+  fruitStorageCap: number; // Default 1, stackable up to 999
+  storedFruitCounts: Record<string, number>;
+  dragonVariant: DragonVariant;
+  raceId: RaceId;
+  unlockedRaces: RaceId[];
+  equippedAccessoryId: string | null;
+  unlockedAccessories: string[];
+  equippedTrinketId: string | null;
+  unlockedTrinkets: string[];
+  gearCounts: Record<string, number>;
+  consumableCounts: Record<string, number>;
+  premiumCounts: Record<string, number>;
+  materialCounts: Record<string, number>;
+  usableCounts: Record<string, number>;
+  fishCounts: Record<string, number>;
+  outfitId: string;
+  unlockedOutfits: string[];
+}
+
 
