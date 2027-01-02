@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { FRUIT_IMAGE_SRC } from '../game/assetImports';
 import { getFruitById } from '../game/data';
 
 interface FruitArtworkProps {
@@ -9,7 +10,7 @@ interface FruitArtworkProps {
 
 /**
  * Renders authentic blocky-cube Blox Fruits artwork:
- * - Uses generated high-fidelity illustrations for Dragon, Kitsune, Dough, Light, and Buddha
+ * - Uses bundled high-fidelity illustrations for Dragon, Kitsune, Dough, Light, and Buddha
  * - Uses matching thick-outline cel-shaded inline SVG cubes for Flame, Ice, Rumble, Magma, Smoke, Blade, Portal
  */
 export function FruitArtwork({ fruitId, size = 64, className = '' }: FruitArtworkProps) {
@@ -18,14 +19,15 @@ export function FruitArtwork({ fruitId, size = 64, className = '' }: FruitArtwor
 
   if (!fruit) return null;
 
-  if (fruit.image && !imgFailed) {
+  const imgSrc = FRUIT_IMAGE_SRC[fruitId] ?? fruit.image;
+  if (imgSrc && !imgFailed) {
     return (
       <div
         className={`relative overflow-hidden rounded-lg border-2 border-slate-900/60 shrink-0 ${className}`}
         style={{ width: size, height: size, backgroundColor: fruit.bgColor }}
       >
         <img
-          src={fruit.image}
+          src={imgSrc}
           alt={`Trái Ác Quỷ ${fruit.name} (${fruit.viName})`}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}

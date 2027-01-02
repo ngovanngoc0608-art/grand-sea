@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { LogIn, User, UserPlus } from 'lucide-react';
-import { TITLE_BG_IMAGE } from '../game/data';
+import { TITLE_BG_SRC } from '../game/assetImports';
 import type { Faction } from '../game/types';
 
 interface TitleScreenProps {
@@ -26,7 +26,7 @@ export function TitleScreen({
       {/* Illustrated Key-Art Backdrop */}
       {!bgFailed && (
         <img
-          src={TITLE_BG_IMAGE}
+          src={TITLE_BG_SRC}
           alt="Quần đảo Grand Sea Blox Fruits 2D"
           referrerPolicy="no-referrer"
           onError={() => setBgFailed(true)}

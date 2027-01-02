@@ -13,7 +13,6 @@ export const MAP_SPREAD = 2.0; // Spread islands twice as far apart across open 
 export const ISLAND_SCALE = 1.6; // Make every island noticeably larger and roomier
 const PROP_SCALE_MULT = 1.24;
 export const WORLD_SIZE = 12800;
-export const TITLE_BG_IMAGE = '/src/assets/images/title_bg_1798780771129.jpg';
 
 export const HAKI_COSTS = {
   airJump: 10000,
@@ -460,7 +459,6 @@ export const FRUITS: FruitDef[] = [
     color: '#eab308',
     accentColor: '#fef9c3',
     bgColor: '#713f12',
-    image: '/src/assets/images/fruit_light_1798780773168.jpg',
     passive: 'Logia Ánh Sáng: Trái farm Sea 1 nhanh nhất với đường bay thẳng siêu tốc',
     skills: [
       {
@@ -645,7 +643,6 @@ export const FRUITS: FruitDef[] = [
     color: '#f59e0b',
     accentColor: '#fef08a',
     bgColor: '#451a03',
-    image: '/src/assets/images/fruit_buddha_1798780774309.jpg',
     passive: 'Vua cày cấp: Khi biến hình giảm 40% sát thương nhận & tăng gấp 2.4x tầm đánh kiếm/võ',
     skills: [
       {
@@ -810,7 +807,6 @@ export const FRUITS: FruitDef[] = [
     color: '#06b6d4',
     accentColor: '#f8fafc',
     bgColor: '#082f49',
-    image: '/src/assets/images/fruit_kitsune_1798780770822.jpg',
     hasFury: true,
     waterWalkWhenTransformed: true,
     passive: 'Cửu Vĩ Hồ: Khi hóa thân tăng tốc cực đại và chạy thẳng trên mặt nước',
@@ -904,7 +900,6 @@ export const FRUITS: FruitDef[] = [
     color: '#d9b99b',
     accentColor: '#fef9c3',
     bgColor: '#4a2c18',
-    image: '/src/assets/images/fruit_dough_1798780773301.jpg',
     waterWalkWhenFlight: true,
     passive: 'Logia Bột Mochi: Miễn nhiễm đòn thường quái thấp hơn ≥5 cấp, lăn Roller Donut trên nước',
     skills: [
@@ -997,7 +992,6 @@ export const FRUITS: FruitDef[] = [
     color: '#ef4444',
     accentColor: '#fbbf24',
     bgColor: '#450a0a',
-    image: '/src/assets/images/fruit_dragon_1798780771573.jpg',
     hasFury: true,
     waterWalkWhenTransformed: true,
     passive: 'Zoan Thần Thoại: Khi đầy thanh Nộ hóa Rồng khổng lồ tăng giáp, tầm đánh & cường hóa chiêu',
