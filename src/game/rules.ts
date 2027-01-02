@@ -408,3 +408,21 @@ export function formatBeli(amount: number): string {
 export function getBoatCost(faction: Faction): number {
   return faction === 'marine' ? 300 : 1000;
 }
+
+export const NPC_SAFE_RADIUS_QUEST = 190;
+export const NPC_SAFE_RADIUS_OTHER = 150;
+
+export function isPlayerInNpcSafeZone(
+  px: number,
+  py: number,
+  npcs: ReadonlyArray<{ x: number; y: number; kind: string }>,
+): boolean {
+  for (const npc of npcs) {
+    const safeR = npc.kind === 'quest' ? NPC_SAFE_RADIUS_QUEST : NPC_SAFE_RADIUS_OTHER;
+    if (Math.hypot(px - npc.x, py - npc.y) <= safeR) {
+      return true;
+    }
+  }
+  return false;
+}
+

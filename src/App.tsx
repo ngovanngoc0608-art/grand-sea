@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
+import { AdminModal, type AdminActions } from './components/AdminModal';
 import { AuthModal, type AuthMode } from './components/AuthModal';
 import { HUD } from './components/HUD';
 import { Modals } from './components/Modals';
@@ -29,6 +30,8 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<'idle' | 'syncing' | 'saved' | 'error'>('idle');
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
 
@@ -115,6 +118,10 @@ export default function App() {
       onStateChange: (state) => setScreenState(state),
       onOpenModal: (modal) => {
         setActiveModal(modal);
+        if (modal === null) {
+          setAdminModalOpen(false);
+          setAuthModalOpen(false);
+        }
         engine.setModalOpen(modal);
       },
       onGachaResult: (fruit) => setLastGachaFruit(fruit),
@@ -183,6 +190,38 @@ export default function App() {
   const closeAuth = () => {
     setAuthModalOpen(false);
     engineRef.current?.setModalOpen(activeModal);
+  };
+
+  const openAdmin = () => {
+    setAdminModalOpen(true);
+    engineRef.current?.setModalOpen({ type: 'stats' });
+  };
+
+  const closeAdmin = () => {
+    setAdminModalOpen(false);
+    engineRef.current?.setModalOpen(activeModal);
+  };
+
+  const adminActions: AdminActions = {
+    setCheat: (key, value) => engineRef.current?.setAdminCheat(key, value),
+    maxLevel: () => engineRef.current?.adminMaxLevel(),
+    addLevels: (delta) => engineRef.current?.adminAddLevels(delta),
+    maxStats: () => engineRef.current?.adminMaxStats(),
+    addBeli: (amount) => engineRef.current?.adminAddBeli(amount),
+    addBounty: (amount) => engineRef.current?.adminAddBounty(amount),
+    fullHeal: () => engineRef.current?.adminFullHeal(),
+    equipAnyFruit: (id) => engineRef.current?.adminEquipAnyFruit(id),
+    storeAllFruits: () => engineRef.current?.adminStoreAllFruits(),
+    removeFruitFree: () => engineRef.current?.adminRemoveFruitFree(),
+    unlockAllGear: () => engineRef.current?.adminUnlockAllGear(),
+    unlockAllHaki: () => engineRef.current?.adminUnlockAllHaki(),
+    setAuraSkin: (skin) => engineRef.current?.setAuraSkin(skin),
+    setFaction: (faction) => engineRef.current?.adminSetFaction(faction),
+    warpToIsland: (id) => engineRef.current?.warpToIsland(id),
+    teleportToBoss: (uid) => engineRef.current?.adminTeleportToBoss(uid),
+    respawnAllBosses: () => engineRef.current?.adminRespawnAllBosses(),
+    killNearbyEnemies: () => engineRef.current?.adminKillNearbyEnemies(),
+    spawnFruitDropHere: (id) => engineRef.current?.adminSpawnFruitDropHere(id),
   };
 
   const handleAuthenticated = async (info: {
@@ -315,6 +354,7 @@ export default function App() {
           hud={hud}
           userName={displayUserName}
           onOpenAuth={openAuth}
+          onOpenAdmin={openAdmin}
           onSelectSlot={(slot) => engineRef.current?.selectWeaponSlot(slot)}
           onSkillDown={(key) => engineRef.current?.beginSkillCharge(key)}
           onSkillUp={(key) => engineRef.current?.releaseSkillCharge(key)}
@@ -394,6 +434,16 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  engineRef.current?.setScreenState('playing');
+                  openAdmin();
+                }}
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 font-extrabold border-2 border-slate-950 cursor-pointer"
+              >
+                Admin Panel
+              </button>
+              <button
+                type="button"
                 onClick={() => engineRef.current?.setScreenState('title')}
                 className="w-full py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-900 font-bold border-2 border-slate-400 cursor-pointer"
               >
@@ -452,6 +502,19 @@ export default function App() {
         onLoggedOut={handleLoggedOut}
         onManualCloudSave={handleManualCloudSave}
       />
+
+      {/* Admin Panel Modal (Passcode Protected) */}
+      {hud && (
+        <AdminModal
+          open={adminModalOpen}
+          unlocked={adminUnlocked}
+          hud={hud}
+          actions={adminActions}
+          onUnlock={() => setAdminUnlocked(true)}
+          onLock={() => setAdminUnlocked(false)}
+          onClose={closeAdmin}
+        />
+      )}
     </main>
   );
 }

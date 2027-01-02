@@ -449,6 +449,7 @@ export interface HudSnapshot {
   chargingSkill: { key: SkillKey; ratio: number; label: string; color: string } | null;
   inBoat: boolean;
   inWater: boolean;
+  inSafeZone: boolean;
   isFlying: boolean;
   isTransformed: boolean;
   isInvisible: boolean;
@@ -475,4 +476,15 @@ export interface HudSnapshot {
   dropPositions: { x: number; y: number; fruitId: string }[];
   activeFruitStock: FruitStockState;
   gachaCooldownSec: number;
+  adminCheats: AdminCheatState;
 }
+
+export interface AdminCheatState {
+  infiniteHp: boolean;
+  infiniteEnergy: boolean;
+  infiniteBeli: boolean;
+  noCooldown: boolean;
+  speedBoost: boolean;
+  unlockAllMastery: boolean;
+}
+

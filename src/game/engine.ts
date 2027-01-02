@@ -1,11 +1,22 @@
 import { sound } from './audio';
 import {
+  ADMIN_FULL_AURA_XP,
+  ADMIN_FULL_INSTINCT_XP,
+  ADMIN_INFINITE_BELI,
+  ADMIN_MAX_LEVEL,
+  ADMIN_MAX_MASTERY,
+  ADMIN_MAX_STAT_VALUE,
+  createDefaultAdminCheats,
+} from './adminHelpers';
+import {
   ENEMY_TYPES,
   FRUITS,
+  GUNS,
   HAKI_COSTS,
   ISLANDS,
   MELEES,
   NPCS,
+  SWORDS,
   WORLD_SIZE,
   getFruitById,
   getGunById,
@@ -45,11 +56,13 @@ import {
   isBladeImmune,
   isLandPoint,
   isLogiaImmune,
+  isPlayerInNpcSafeZone,
   parseSaveData,
   rollGachaFruit,
 } from './rules';
 import type {
   ActiveModal,
+  AdminCheatState,
   AuraSkinId,
   EnemyTypeDef,
   EnemyVisualKind,
@@ -216,6 +229,7 @@ export class GameEngine {
   private save: PlayerSaveData;
   private stock: FruitStockState;
   private gachaCooldownEndMs = 0;
+  private adminCheats: AdminCheatState = createDefaultAdminCheats();
 
   // Player live physics state
   private hp = 150;
@@ -535,39 +549,115 @@ export class GameEngine {
     this.fruitDrops = [];
 
     const nonBossCounterByIsland = new Map<string, number>();
+    const placedByIsland = new Map<string, { x: number; y: number }[]>();
+
+    const isSpotClearOfNpcs = (tx: number, ty: number, islandId: string, minQuestDist: number, minOtherDist: number) => {
+      for (const npc of NPCS) {
+        if (npc.islandId !== islandId) continue;
+        const req = npc.kind === 'quest' ? minQuestDist : minOtherDist;
+        if (Math.hypot(tx - npc.x, ty - npc.y) < req) return false;
+      }
+      return true;
+    };
+
+    const isSpotClearOfEnemies = (tx: number, ty: string | number, islandId: string, minEnemyDist: number) => {
+      const placed = placedByIsland.get(islandId);
+      if (!placed) return true;
+      const ny = Number(ty);
+      for (const p of placed) {
+        if (Math.hypot(tx - p.x, ny - p.y) < minEnemyDist) return false;
+      }
+      return true;
+    };
+
     for (const type of ENEMY_TYPES) {
       const island = getIslandById(type.islandId);
-      const count = type.isBoss ? 1 : 3;
+      const { rx, ry } = getIslandDimensions(island);
+      const isCompact = Math.min(rx, ry) < 420;
+      const count = type.isBoss ? 1 : isCompact ? 2 : 3;
       const typeGroupIdx = nonBossCounterByIsland.get(type.islandId) ?? 0;
       if (!type.isBoss) {
         nonBossCounterByIsland.set(type.islandId, typeGroupIdx + 1);
       }
+      if (!placedByIsland.has(type.islandId)) {
+        placedByIsland.set(type.islandId, []);
+      }
+
+      const questMinDist = Math.min(280, Math.max(165, Math.min(rx, ry) * 0.58));
+      const otherNpcMinDist = Math.min(210, Math.max(140, Math.min(rx, ry) * 0.44));
+      const enemyMinDist = type.isBoss ? 140 : 145;
 
       for (let i = 0; i < count; i++) {
-        // Place Pirate & Marine Starter mobs strictly on the southern combat arc away from northern NPC plazas
-        let sx = island.x;
-        let sy = island.y;
-        const { rx, ry } = getIslandDimensions(island);
+        // Initial candidate spot well outward from island center & NPC plazas
+        let baseAngle =
+          (Math.PI * 2 * i) / Math.max(1, count) +
+          (type.isBoss ? -Math.PI / 2 : 0.45 + typeGroupIdx * 1.15);
+        let baseFactor = type.isBoss ? 0.56 : 0.62 + (i % 2) * 0.14;
+        let sx = island.x + Math.cos(baseAngle) * (rx * baseFactor);
+        let sy = island.y + Math.sin(baseAngle) * (ry * baseFactor);
+
         if (type.spawnOffset && type.isBoss) {
           sx = island.x + type.spawnOffset.x;
           sy = island.y + type.spawnOffset.y;
         } else if (type.islandId === 'starter' || type.islandId === 'marine_starter') {
-          const arcAngle = Math.PI * 0.24 + (Math.PI * 0.52 * i) / Math.max(1, count - 1);
-          sx = island.x + Math.cos(arcAngle) * (rx * 0.62);
-          sy = island.y + Math.sin(arcAngle) * (ry * 0.62);
+          const arcAngle = Math.PI * 0.22 + (Math.PI * 0.56 * i) / Math.max(1, count - 1);
+          sx = island.x + Math.cos(arcAngle) * (rx * 0.68);
+          sy = island.y + Math.sin(arcAngle) * (ry * 0.68);
         } else if (type.islandId === 'colosseum') {
-          const arcAngle = Math.PI * 0.12 + (Math.PI * 0.76 * i) / Math.max(1, count - 1);
-          const distScale = 0.38 + typeGroupIdx * 0.18;
+          const arcAngle = Math.PI * 0.1 + (Math.PI * 0.8 * i) / Math.max(1, count - 1);
+          const distScale = 0.52 + typeGroupIdx * 0.18;
           sx = island.x + Math.cos(arcAngle) * (rx * distScale);
-          sy = island.y + Math.sin(arcAngle) * (ry * distScale) + 35;
-        } else {
-          const angle =
-            (Math.PI * 2 * i) / count +
-            (type.isBoss ? -Math.PI / 2 : 0.35 + typeGroupIdx * 1.05);
-          const factor = type.isBoss ? 0.42 : 0.48 + (i % 2) * 0.14;
-          sx = island.x + Math.cos(angle) * (rx * factor);
-          sy = island.y + Math.sin(angle) * (ry * factor);
+          sy = island.y + Math.sin(arcAngle) * (ry * distScale) + 45;
         }
+
+        // If candidate is too close to Quest Giver/NPCs or another enemy, scan widely around the island
+        const validInitial =
+          findIslandAtPoint(sx, sy, -30)?.id === island.id &&
+          isSpotClearOfNpcs(sx, sy, island.id, questMinDist, otherNpcMinDist) &&
+          isSpotClearOfEnemies(sx, sy, island.id, enemyMinDist);
+
+        if (!validInitial) {
+          let bestX = sx;
+          let bestY = sy;
+          let bestScore = -1;
+          const rings = [0.76, 0.64, 0.52, 0.82];
+          outer: for (const rf of rings) {
+            for (let step = 0; step < 18; step++) {
+              const ang = baseAngle + (step * Math.PI * 2) / 18;
+              const tx = island.x + Math.cos(ang) * (rx * rf);
+              const ty = island.y + Math.sin(ang) * (ry * rf);
+              if (findIslandAtPoint(tx, ty, -30)?.id !== island.id) continue;
+
+              const clearNpc = isSpotClearOfNpcs(tx, ty, island.id, questMinDist, otherNpcMinDist);
+              const clearEnemy = isSpotClearOfEnemies(tx, ty, island.id, enemyMinDist);
+              if (clearNpc && clearEnemy) {
+                bestX = tx;
+                bestY = ty;
+                break outer;
+              }
+              // Score fallback by distance from closest NPC + closest enemy
+              let minNpc = 9999;
+              for (const npc of NPCS) {
+                if (npc.islandId !== island.id) continue;
+                minNpc = Math.min(minNpc, Math.hypot(tx - npc.x, ty - npc.y));
+              }
+              let minEn = 9999;
+              for (const p of placedByIsland.get(island.id)!) {
+                minEn = Math.min(minEn, Math.hypot(tx - p.x, ty - p.y));
+              }
+              const score = Math.min(minNpc * 1.4, 420) + Math.min(minEn, 240);
+              if (score > bestScore) {
+                bestScore = score;
+                bestX = tx;
+                bestY = ty;
+              }
+            }
+          }
+          sx = bestX;
+          sy = bestY;
+        }
+
+        placedByIsland.get(island.id)!.push({ x: sx, y: sy });
         const rolledHaki = Math.random() < (type.hakiChance ?? 0);
         this.enemies.push({
           uid: `${type.id}_${i}`,
@@ -679,6 +769,14 @@ export class GameEngine {
     const onKeyDown = (e: KeyboardEvent) => {
       const code = e.code;
       const key = e.key.toLowerCase();
+      const targetEl = e.target as HTMLElement | null;
+      const isTyping =
+        Boolean(targetEl) &&
+        (targetEl!.tagName === 'INPUT' || targetEl!.tagName === 'TEXTAREA' || targetEl!.isContentEditable);
+
+      if (isTyping && code !== 'Escape') {
+        return;
+      }
 
       if (this.screenState === 'title') {
         if (code === 'Enter' || code === 'Space') {
@@ -878,11 +976,13 @@ export class GameEngine {
       this.showToast('Trái này hiện chưa có trong kho shop!');
       return;
     }
-    if (this.save.beli < fruit.price) {
-      this.showToast(`Không đủ Beli! Cần $${formatBeli(fruit.price)}.`);
-      return;
+    if (!this.adminCheats.infiniteBeli) {
+      if (this.save.beli < fruit.price) {
+        this.showToast(`Không đủ Beli! Cần $${formatBeli(fruit.price)}.`);
+        return;
+      }
+      this.save.beli -= fruit.price;
     }
-    this.save.beli -= fruit.price;
     this.equipFruit(fruitId);
     sound.playGacha();
     this.showToast(`Đã mua và ăn trái ${fruit.name} (${fruit.viName})!`);
@@ -903,17 +1003,19 @@ export class GameEngine {
   }
 
   public rollGacha() {
-    if (Date.now() < this.gachaCooldownEndMs) {
+    if (!this.adminCheats.noCooldown && Date.now() < this.gachaCooldownEndMs) {
       this.showToast('Đang hồi lượt quay Gacha, vui lòng đợi vài giây!');
       return;
     }
     const cost = getGachaCost(this.save.level);
-    if (this.save.beli < cost) {
-      this.showToast(`Không đủ Beli! Cần $${formatBeli(cost)} để Random.`);
-      return;
+    if (!this.adminCheats.infiniteBeli) {
+      if (this.save.beli < cost) {
+        this.showToast(`Không đủ Beli! Cần $${formatBeli(cost)} để Random.`);
+        return;
+      }
+      this.save.beli -= cost;
     }
-    this.save.beli -= cost;
-    this.gachaCooldownEndMs = Date.now() + 2500;
+    this.gachaCooldownEndMs = this.adminCheats.noCooldown ? 0 : Date.now() + 2500;
     const fruit = rollGachaFruit();
     if (!this.save.storedFruits.includes(fruit.id)) {
       this.save.storedFruits.push(fruit.id);
@@ -949,11 +1051,13 @@ export class GameEngine {
       this.showToast('Bạn hiện không có Trái Ác Quỷ nào.');
       return;
     }
-    if (this.save.beli < 50000) {
-      this.showToast('Cần $50,000 Beli để xóa Trái Ác Quỷ.');
-      return;
+    if (!this.adminCheats.infiniteBeli) {
+      if (this.save.beli < 50000) {
+        this.showToast('Cần $50,000 Beli để xóa Trái Ác Quỷ.');
+        return;
+      }
+      this.save.beli -= 50000;
     }
-    this.save.beli -= 50000;
     this.save.fruitId = null;
     this.isTransformed = false;
     this.isFlying = false;
@@ -975,11 +1079,13 @@ export class GameEngine {
       this.emitHud();
       return;
     }
-    if (this.save.beli < sword.price) {
-      this.showToast(`Không đủ Beli! Cần $${formatBeli(sword.price)}.`);
-      return;
+    if (!this.adminCheats.infiniteBeli) {
+      if (this.save.beli < sword.price) {
+        this.showToast(`Không đủ Beli! Cần $${formatBeli(sword.price)}.`);
+        return;
+      }
+      this.save.beli -= sword.price;
     }
-    this.save.beli -= sword.price;
     this.save.unlockedSwords.push(swordId);
     this.save.swordId = swordId;
     this.save.mastery[swordId] = this.save.mastery[swordId] ?? 1;
@@ -1000,11 +1106,13 @@ export class GameEngine {
       this.emitHud();
       return;
     }
-    if (this.save.beli < gun.price) {
-      this.showToast(`Không đủ Beli! Cần $${formatBeli(gun.price)}.`);
-      return;
+    if (!this.adminCheats.infiniteBeli) {
+      if (this.save.beli < gun.price) {
+        this.showToast(`Không đủ Beli! Cần $${formatBeli(gun.price)}.`);
+        return;
+      }
+      this.save.beli -= gun.price;
     }
-    this.save.beli -= gun.price;
     this.save.unlockedGuns.push(gunId);
     this.save.gunId = gunId;
     this.save.equippedSlot = 3;
@@ -1023,11 +1131,13 @@ export class GameEngine {
       this.emitHud();
       return;
     }
-    if (this.save.beli < melee.price) {
-      this.showToast(`Không đủ Beli! Cần $${formatBeli(melee.price)}.`);
-      return;
+    if (!this.adminCheats.infiniteBeli) {
+      if (this.save.beli < melee.price) {
+        this.showToast(`Không đủ Beli! Cần $${formatBeli(melee.price)}.`);
+        return;
+      }
+      this.save.beli -= melee.price;
     }
-    this.save.beli -= melee.price;
     this.save.unlockedMelees.push(meleeId);
     this.save.meleeId = meleeId;
     this.save.mastery[meleeId] = this.save.mastery[meleeId] ?? 1;
@@ -1063,11 +1173,13 @@ export class GameEngine {
       this.showToast('Bạn đã học kỹ năng này rồi!');
       return;
     }
-    if (this.save.beli < cost) {
-      this.showToast(`Không đủ Beli! Cần $${formatBeli(cost)}.`);
-      return;
+    if (!this.adminCheats.infiniteBeli) {
+      if (this.save.beli < cost) {
+        this.showToast(`Không đủ Beli! Cần $${formatBeli(cost)}.`);
+        return;
+      }
+      this.save.beli -= cost;
     }
-    this.save.beli -= cost;
     if (kind === 'airJump') {
       this.save.hasAirJump = true;
       this.showToast('Đã học Air Jump (Nhảy liên hoàn trên không)!');
@@ -1112,6 +1224,266 @@ export class GameEngine {
     sound.playSkill('portal');
     this.callbacks.onOpenModal(null);
     this.showToast(`World Warp: Đã dịch chuyển đến ${isl.viName}!`);
+    this.emitHud();
+  }
+
+  // --- ADMIN PANEL ACTIONS ---
+
+  public setAdminCheat<K extends keyof AdminCheatState>(key: K, value: boolean) {
+    this.adminCheats[key] = value;
+    if (key === 'infiniteHp' && value) {
+      this.hp = this.maxHp;
+      this.ghostHp = this.maxHp;
+    } else if (key === 'infiniteEnergy' && value) {
+      this.energy = this.maxEnergy;
+      this.fury = this.maxFury;
+    } else if (key === 'infiniteBeli' && value) {
+      this.save.beli = ADMIN_INFINITE_BELI;
+    } else if (key === 'noCooldown' && value) {
+      this.skillCooldowns = {};
+      this.autoAttackCd = 0;
+      this.gachaCooldownEndMs = 0;
+    }
+    const labels: Record<keyof AdminCheatState, string> = {
+      infiniteHp: 'Vô hạn Máu (God Mode)',
+      infiniteEnergy: 'Vô hạn Năng lượng & Nộ',
+      infiniteBeli: 'Vô hạn Tiền Beli',
+      noCooldown: 'Không hồi chiêu',
+      speedBoost: 'Siêu tốc độ x2.2',
+      unlockAllMastery: 'Mở khóa mọi chiêu (Mastery)',
+    };
+    this.showToast(`Admin: ${labels[key]} → ${value ? 'BẬT' : 'TẮT'}`);
+    this.emitHud();
+  }
+
+  public adminMaxLevel() {
+    this.save.level = ADMIN_MAX_LEVEL;
+    this.save.exp = 0;
+    this.save.statPoints = Math.max(this.save.statPoints, ADMIN_MAX_LEVEL * 3);
+    this.syncPlayerDerivedStats(true);
+    this.fury = this.maxFury;
+    sound.playLevelUp();
+    this.spawnBurst(this.px, this.py, '#facc15', 30, 240, 'ring');
+    this.showToast(`Admin: Đã nâng Max Level ${ADMIN_MAX_LEVEL} & hồi đầy máu!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminAddLevels(delta: number) {
+    const next = Math.max(1, Math.min(ADMIN_MAX_LEVEL, this.save.level + delta));
+    const gained = Math.max(0, next - this.save.level);
+    this.save.level = next;
+    this.save.exp = 0;
+    this.save.statPoints += gained * 3;
+    this.syncPlayerDerivedStats(true);
+    sound.playLevelUp();
+    this.showToast(`Admin: Cấp độ hiện tại Lv.${this.save.level}!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminMaxStats() {
+    this.save.stats = {
+      melee: ADMIN_MAX_STAT_VALUE,
+      defense: ADMIN_MAX_STAT_VALUE,
+      sword: ADMIN_MAX_STAT_VALUE,
+      gun: ADMIN_MAX_STAT_VALUE,
+      fruit: ADMIN_MAX_STAT_VALUE,
+    };
+    this.save.statPoints = 0;
+    this.syncPlayerDerivedStats(true);
+    sound.playLevelUp();
+    this.spawnBurst(this.px, this.py, '#38bdf8', 28, 220, 'ring');
+    this.showToast(`Admin: Toàn bộ chỉ số đã lên ${ADMIN_MAX_STAT_VALUE}!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminAddBeli(amount: number) {
+    this.save.beli = Math.min(ADMIN_INFINITE_BELI, this.save.beli + amount);
+    sound.playCoin();
+    this.showToast(`Admin: +$${formatBeli(amount)} Beli!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminAddBounty(amount: number) {
+    this.save.bounty = Math.min(ADMIN_INFINITE_BELI, this.save.bounty + amount);
+    sound.playCoin();
+    this.showToast(`Admin: +${formatBeli(amount)} Bounty!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminFullHeal() {
+    this.hp = this.maxHp;
+    this.ghostHp = this.maxHp;
+    this.energy = this.maxEnergy;
+    this.fury = this.maxFury;
+    this.instinctBreakTimer = 0;
+    this.instinctDodgesLeft = getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp));
+    this.skillCooldowns = {};
+    this.spawnBurst(this.px, this.py, '#22c55e', 24, 180, 'ring');
+    sound.playLevelUp();
+    this.showToast('Admin: Đã hồi đầy HP, Energy, Nộ, Né Haki & xóa hồi chiêu!');
+    this.emitHud();
+  }
+
+  public adminEquipAnyFruit(fruitId: string) {
+    const fruit = getFruitById(fruitId);
+    if (!fruit) return;
+    if (this.save.fruitId && this.save.fruitId !== fruitId && !this.save.storedFruits.includes(this.save.fruitId)) {
+      this.save.storedFruits.push(this.save.fruitId);
+    }
+    this.save.storedFruits = this.save.storedFruits.filter((f) => f !== fruitId);
+    this.save.fruitId = fruitId;
+    this.save.mastery[fruitId] = Math.max(this.save.mastery[fruitId] ?? 1, ADMIN_MAX_MASTERY);
+    this.save.equippedSlot = 4;
+    this.isTransformed = false;
+    this.isFlying = false;
+    this.fury = this.maxFury;
+    this.skillCooldowns = {};
+    sound.playLevelUp();
+    this.spawnBurst(this.px, this.py, fruit.color, 30, 230, 'ring');
+    this.showToast(`Admin: Đã tự động ăn ${fruit.name} (${fruit.viName}) · Mastery ${this.save.mastery[fruitId]}!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminStoreAllFruits() {
+    for (const f of FRUITS) {
+      if (f.id !== this.save.fruitId && !this.save.storedFruits.includes(f.id)) {
+        this.save.storedFruits.push(f.id);
+      }
+      this.save.mastery[f.id] = Math.max(this.save.mastery[f.id] ?? 1, ADMIN_MAX_MASTERY);
+    }
+    sound.playGacha();
+    this.showToast(`Admin: Đã thêm tất cả ${FRUITS.length} Trái Ác Quỷ vào túi (Mastery ${ADMIN_MAX_MASTERY})!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminRemoveFruitFree() {
+    this.save.fruitId = null;
+    this.isTransformed = false;
+    this.isFlying = false;
+    if (this.save.equippedSlot === 4) this.save.equippedSlot = 1;
+    this.showToast('Admin: Đã xóa Trái Ác Quỷ (miễn phí)!');
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminUnlockAllGear() {
+    for (const m of MELEES) {
+      if (!this.save.unlockedMelees.includes(m.id)) this.save.unlockedMelees.push(m.id);
+      this.save.mastery[m.id] = Math.max(this.save.mastery[m.id] ?? 1, ADMIN_MAX_MASTERY);
+    }
+    for (const s of SWORDS) {
+      if (!this.save.unlockedSwords.includes(s.id)) this.save.unlockedSwords.push(s.id);
+      this.save.mastery[s.id] = Math.max(this.save.mastery[s.id] ?? 1, ADMIN_MAX_MASTERY);
+    }
+    for (const g of GUNS) {
+      if (!this.save.unlockedGuns.includes(g.id)) this.save.unlockedGuns.push(g.id);
+    }
+    this.save.secretsSolved = true;
+    this.save.swordId = this.save.swordId ?? SWORDS[SWORDS.length - 1]?.id ?? null;
+    this.save.gunId = this.save.gunId ?? GUNS[GUNS.length - 1]?.id ?? null;
+    sound.playLevelUp();
+    this.showToast('Admin: Đã mở khóa toàn bộ Võ, Kiếm, Súng & Mastery 300!');
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminUnlockAllHaki() {
+    this.save.hasAirJump = true;
+    this.save.hasAura = true;
+    this.save.auraOn = true;
+    this.save.auraXp = Math.max(this.save.auraXp, ADMIN_FULL_AURA_XP);
+    this.save.hasInstinct = true;
+    this.save.instinctOn = true;
+    this.save.instinctXp = Math.max(this.save.instinctXp, ADMIN_FULL_INSTINCT_XP);
+    this.instinctBreakTimer = 0;
+    this.instinctDodgesLeft = getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp));
+    sound.playLevelUp();
+    this.spawnBurst(this.px, this.py, '#38bdf8', 30, 230, 'ring');
+    this.showToast('Admin: Đã mở khóa Full Haki Vũ Trang (Stage 5), Quan Sát (Lv.7) & Air Jump!');
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminSetFaction(faction: Faction) {
+    this.save.faction = faction;
+    this.showToast(`Admin: Đã đổi phe sang ${faction === 'marine' ? 'Hải Quân' : 'Hải Tặc'}!`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public adminTeleportToBoss(bossUid: string) {
+    const boss = this.enemies.find((e) => e.uid === bossUid && e.type.isBoss && !e.dead);
+    if (!boss) {
+      this.showToast('Boss này hiện đã bị hạ gục!');
+      return;
+    }
+    this.spawnBurst(this.px, this.py, '#818cf8', 22, 220, 'ring');
+    this.px = boss.x;
+    this.py = boss.y + 120;
+    this.inBoat = false;
+    this.isFlying = false;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.spawnBurst(this.px, this.py, '#f59e0b', 24, 240, 'circle');
+    sound.playSkill('portal');
+    this.showToast(`Admin: Đã dịch chuyển đến Boss ${boss.type.name} (Lv.${boss.type.level})!`);
+    this.emitHud();
+  }
+
+  public adminRespawnAllBosses() {
+    let count = 0;
+    for (const e of this.enemies) {
+      if (e.type.isBoss && e.dead) {
+        e.dead = false;
+        e.hp = e.maxHp;
+        e.respawnTimer = 0;
+        e.koTimer = 0;
+        e.x = e.spawnX;
+        e.y = e.spawnY;
+        e.hasToken = false;
+        e.windupTimer = 0;
+        e.stunTimer = 0;
+        e.burnTimer = 0;
+        count += 1;
+      }
+    }
+    sound.playSkill('portal');
+    this.showToast(count > 0 ? `Admin: Đã hồi sinh ${count} Boss!` : 'Tất cả Boss hiện đang còn sống.');
+    this.emitHud();
+  }
+
+  public adminKillNearbyEnemies(radius = 650) {
+    let count = 0;
+    for (const e of this.enemies) {
+      if (!e.dead && Math.hypot(e.x - this.px, e.y - this.py) <= radius) {
+        this.damageEnemy(e, e.hp + 9999, '#facc15', true);
+        count += 1;
+      }
+    }
+    this.showToast(count > 0 ? `Admin: Đã hạ gục ${count} mục tiêu xung quanh!` : 'Không có quái nào trong phạm vi.');
+    this.emitHud();
+  }
+
+  public adminSpawnFruitDropHere(fruitId?: string) {
+    const f = (fruitId ? getFruitById(fruitId) : null) ?? rollGachaFruit();
+    if (!f) return;
+    this.fruitDrops.push({
+      id: `admin_drop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      fruitId: f.id,
+      x: this.px + 65,
+      y: this.py,
+      bobPhase: 0,
+    });
+    this.spawnBurst(this.px + 65, this.py, f.color, 18, 160, 'ring');
+    sound.playGacha();
+    this.showToast(`Admin: Đã thả trái ${f.name} ngay cạnh bạn!`);
     this.emitHud();
   }
 
@@ -1236,11 +1608,13 @@ export class GameEngine {
 
     if (!this.hasBoatOwned) {
       const cost = getBoatCost(this.save.faction);
-      if (this.save.beli < cost) {
-        this.showToast(`Cần $${formatBeli(cost)} Beli để đóng thuyền!`);
-        return;
+      if (!this.adminCheats.infiniteBeli) {
+        if (this.save.beli < cost) {
+          this.showToast(`Cần $${formatBeli(cost)} Beli để đóng thuyền!`);
+          return;
+        }
+        this.save.beli -= cost;
       }
-      this.save.beli -= cost;
       this.hasBoatOwned = true;
       this.showToast(`Đã mua Thuyền (${this.save.faction === 'marine' ? 'Hải Quân ưu đãi' : 'Hải Tặc'}) với giá $${formatBeli(cost)}!`);
     } else {
@@ -1267,8 +1641,8 @@ export class GameEngine {
       this.squashY = 1.18;
       sound.playPunch(0.15);
       this.spawnBurst(this.px, this.py + 10, '#f8fafc', 5, 70, 'circle');
-    } else if (this.airJumpsLeft > 0 && this.energy >= 12) {
-      this.energy -= 12;
+    } else if (this.airJumpsLeft > 0 && (this.adminCheats.infiniteEnergy || this.energy >= 12)) {
+      if (!this.adminCheats.infiniteEnergy) this.energy -= 12;
       this.jumpVz = 265;
       this.airJumpsLeft -= 1;
       this.squashX = 0.86;
@@ -1279,14 +1653,16 @@ export class GameEngine {
   }
 
   private triggerDash() {
-    if (this.dashTimer > 0 || (this.skillCooldowns.Q ?? 0) > 0) return;
-    if (this.energy < 15) {
+    if (this.dashTimer > 0 || (!this.adminCheats.noCooldown && (this.skillCooldowns.Q ?? 0) > 0)) return;
+    if (!this.adminCheats.infiniteEnergy && this.energy < 15) {
       this.showToast('Không đủ Energy để lướt (Q)!');
       return;
     }
-    this.energy -= 15;
-    this.skillCooldowns.Q = 1.1;
-    this.skillCooldownMax.Q = 1.1;
+    if (!this.adminCheats.infiniteEnergy) this.energy -= 15;
+    if (!this.adminCheats.noCooldown) {
+      this.skillCooldowns.Q = 1.1;
+      this.skillCooldownMax.Q = 1.1;
+    }
     this.dashTimer = 0.2;
     let dx = 0;
     let dy = 0;
@@ -1532,11 +1908,16 @@ export class GameEngine {
         return;
       }
       const mastery = getMasteryForFruitOrMelee(this.save.mastery, fruit.id);
-      if (mastery < skill.masteryReq) {
+      if (!this.adminCheats.unlockAllMastery && mastery < skill.masteryReq) {
         this.showToast(`Cần Mastery ${skill.masteryReq} để mở [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
         return;
       }
-      if ((this.skillCooldowns[skill.key] ?? 0) > 0 || this.energy < skill.energyCost) return;
+      if (
+        (!this.adminCheats.noCooldown && (this.skillCooldowns[skill.key] ?? 0) > 0) ||
+        (!this.adminCheats.infiniteEnergy && this.energy < skill.energyCost)
+      ) {
+        return;
+      }
       this.chargingSkill = { key, slot: 4, elapsed: 0, maxCharge: 0.85, label: skill.name, color: skill.color, fruitId: fruit.id };
       sound.playSkill('smoke');
       this.emitHud();
@@ -1547,7 +1928,11 @@ export class GameEngine {
       const skill = sword?.skills.find((s) => s.key === key);
       if (!sword || !skill) return;
       const mastery = getMasteryForFruitOrMelee(this.save.mastery, sword.id);
-      if (mastery < skill.masteryReq || (this.skillCooldowns[skill.key] ?? 0) > 0 || this.energy < skill.energyCost) {
+      if (
+        (!this.adminCheats.unlockAllMastery && mastery < skill.masteryReq) ||
+        (!this.adminCheats.noCooldown && (this.skillCooldowns[skill.key] ?? 0) > 0) ||
+        (!this.adminCheats.infiniteEnergy && this.energy < skill.energyCost)
+      ) {
         this.executeWeaponSkill(sword.id, 2, skill, 0);
         return;
       }
@@ -1560,7 +1945,11 @@ export class GameEngine {
       const skill = melee.skills.find((s) => s.key === key);
       if (!skill) return;
       const mastery = getMasteryForFruitOrMelee(this.save.mastery, melee.id);
-      if (mastery < skill.masteryReq || (this.skillCooldowns[skill.key] ?? 0) > 0 || this.energy < skill.energyCost) {
+      if (
+        (!this.adminCheats.unlockAllMastery && mastery < skill.masteryReq) ||
+        (!this.adminCheats.noCooldown && (this.skillCooldowns[skill.key] ?? 0) > 0) ||
+        (!this.adminCheats.infiniteEnergy && this.energy < skill.energyCost)
+      ) {
         this.executeWeaponSkill(melee.id, 1, skill, 0);
         return;
       }
@@ -1606,18 +1995,20 @@ export class GameEngine {
 
   private executeWeaponSkill(sourceId: string, slot: WeaponSlot, skill: MeleeSkillDef, chargeRatio = 0) {
     const mastery = getMasteryForFruitOrMelee(this.save.mastery, sourceId);
-    if (mastery < skill.masteryReq) {
+    if (!this.adminCheats.unlockAllMastery && mastery < skill.masteryReq) {
       this.showToast(`Cần Mastery ${skill.masteryReq} để mở chiêu [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
       return;
     }
-    if ((this.skillCooldowns[skill.key] ?? 0) > 0) return;
-    if (this.energy < skill.energyCost) {
+    if (!this.adminCheats.noCooldown && (this.skillCooldowns[skill.key] ?? 0) > 0) return;
+    if (!this.adminCheats.infiniteEnergy && this.energy < skill.energyCost) {
       this.showToast('Không đủ Energy!');
       return;
     }
-    this.energy -= skill.energyCost;
-    this.skillCooldowns[skill.key] = skill.cooldown;
-    this.skillCooldownMax[skill.key] = skill.cooldown;
+    if (!this.adminCheats.infiniteEnergy) this.energy -= skill.energyCost;
+    if (!this.adminCheats.noCooldown) {
+      this.skillCooldowns[skill.key] = skill.cooldown;
+      this.skillCooldownMax[skill.key] = skill.cooldown;
+    }
 
     const worldMouse = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
     this.pFacing = Math.atan2(worldMouse.y - this.py, worldMouse.x - this.px);
@@ -1714,7 +2105,7 @@ export class GameEngine {
 
   private executeFruitSkill(fruit: FruitDef, skill: FruitSkillDef, chargeRatio = 0) {
     const mastery = getMasteryForFruitOrMelee(this.save.mastery, fruit.id);
-    if (mastery < skill.masteryReq) {
+    if (!this.adminCheats.unlockAllMastery && mastery < skill.masteryReq) {
       this.showToast(`Cần Mastery ${skill.masteryReq} để mở [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
       return;
     }
@@ -1779,14 +2170,16 @@ export class GameEngine {
       return;
     }
 
-    if ((this.skillCooldowns[skill.key] ?? 0) > 0) return;
-    if (this.energy < skill.energyCost) {
+    if (!this.adminCheats.noCooldown && (this.skillCooldowns[skill.key] ?? 0) > 0) return;
+    if (!this.adminCheats.infiniteEnergy && this.energy < skill.energyCost) {
       this.showToast('Không đủ Energy!');
       return;
     }
-    this.energy -= skill.energyCost;
-    this.skillCooldowns[skill.key] = skill.cooldown;
-    this.skillCooldownMax[skill.key] = skill.cooldown;
+    if (!this.adminCheats.infiniteEnergy) this.energy -= skill.energyCost;
+    if (!this.adminCheats.noCooldown) {
+      this.skillCooldowns[skill.key] = skill.cooldown;
+      this.skillCooldownMax[skill.key] = skill.cooldown;
+    }
 
     const worldMouse = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
     this.pFacing = Math.atan2(worldMouse.y - this.py, worldMouse.x - this.px);
@@ -2071,22 +2464,40 @@ export class GameEngine {
 
   private updateSimulation(dt: number) {
     // Cooldowns
-    this.autoAttackCd = Math.max(0, this.autoAttackCd - dt);
-    for (const k of Object.keys(this.skillCooldowns)) {
-      this.skillCooldowns[k] = Math.max(0, this.skillCooldowns[k] - dt);
+    this.autoAttackCd = this.adminCheats.noCooldown ? 0 : Math.max(0, this.autoAttackCd - dt);
+    if (this.adminCheats.noCooldown) {
+      this.skillCooldowns = {};
+      this.gachaCooldownEndMs = 0;
+    } else {
+      for (const k of Object.keys(this.skillCooldowns)) {
+        this.skillCooldowns[k] = Math.max(0, this.skillCooldowns[k] - dt);
+      }
+    }
+
+    // Admin persistent live cheats
+    if (this.adminCheats.infiniteHp) {
+      this.hp = this.maxHp;
+      this.ghostHp = this.maxHp;
+    }
+    if (this.adminCheats.infiniteEnergy) {
+      this.energy = this.maxEnergy;
+      this.fury = this.maxFury;
+    }
+    if (this.adminCheats.infiniteBeli) {
+      this.save.beli = ADMIN_INFINITE_BELI;
     }
 
     // Regen energy & passive HP regen
-    if (!this.isFlying) {
+    if (!this.isFlying && !this.adminCheats.infiniteEnergy) {
       this.energy = Math.min(this.maxEnergy, this.energy + dt * (11 + this.save.stats.melee * 0.45));
     }
-    if (this.hp < this.maxHp && !this.isPlayerDrowning()) {
+    if (!this.adminCheats.infiniteHp && this.hp < this.maxHp && !this.isPlayerDrowning()) {
       this.hp = Math.min(this.maxHp, this.hp + dt * (2.5 + this.save.stats.defense * 0.2));
     }
 
     // Fury meter for Dragon/Kitsune
     const fruit = getFruitById(this.save.fruitId);
-    if (fruit?.hasFury) {
+    if (fruit?.hasFury && !this.adminCheats.infiniteEnergy) {
       if (this.isTransformed) {
         this.fury = Math.max(0, this.fury - dt * 3.8);
         if (this.fury <= 0) {
@@ -2194,10 +2605,12 @@ export class GameEngine {
       if (this.inBoat) speed = 540;
       else if (this.isFlying) {
         speed = fruit?.id === 'light' ? 650 : fruit?.id === 'dough' ? 490 : fruit?.id === 'dragon' ? 480 : 420;
-        this.energy = Math.max(0, this.energy - dt * 5.5);
-        if (this.energy <= 2) {
-          this.isFlying = false;
-          this.showToast('Hết Energy khi bay!');
+        if (!this.adminCheats.infiniteEnergy) {
+          this.energy = Math.max(0, this.energy - dt * 5.5);
+          if (this.energy <= 2) {
+            this.isFlying = false;
+            this.showToast('Hết Energy khi bay!');
+          }
         }
         // Leave magma/ice/light trail particles
         this.lavaTrailTimer -= dt;
@@ -2209,6 +2622,9 @@ export class GameEngine {
         speed = 365;
       } else if (!isLandPoint(this.px, this.py) && !this.canWalkOnWater()) {
         speed = 115; // Swimming slow
+      }
+      if (this.adminCheats.speedBoost) {
+        speed *= 2.2;
       }
 
       const nx = Math.max(70, Math.min(WORLD_SIZE - 70, this.px + ix * speed * dt));
@@ -2259,7 +2675,7 @@ export class GameEngine {
         })
       : 0;
 
-    if (waterDmgPerSec > 0 && this.jumpZ <= 10) {
+    if (waterDmgPerSec > 0 && this.jumpZ <= 10 && !this.adminCheats.infiniteHp) {
       this.hp -= waterDmgPerSec * dt;
       this.drownSoundTimer -= dt;
       if (this.drownSoundTimer <= 0) {
@@ -2361,8 +2777,14 @@ export class GameEngine {
       }
 
       const distToPlayer = Math.hypot(this.px - e.x, this.py - e.y);
-      const aggroRange = e.type.isBoss ? 440 : 250;
-      const canSeePlayer = distToPlayer < aggroRange && !this.isInvisible && this.jumpZ < 85 && !this.inBoat;
+      const aggroRange = e.type.isBoss ? 260 : 165;
+      const playerSafe = this.modalOpen !== null || isPlayerInNpcSafeZone(this.px, this.py, NPCS);
+      const canSeePlayer =
+        distToPlayer < aggroRange &&
+        !playerSafe &&
+        !this.isInvisible &&
+        this.jumpZ < 85 &&
+        !this.inBoat;
 
       // Finish active attack telegraph / execute boss signature skill
       if (e.windupTimer > 0) {
@@ -2683,7 +3105,7 @@ export class GameEngine {
           const sdx = e.x - other.x;
           const sdy = e.y - other.y;
           const sd = Math.hypot(sdx, sdy);
-          const minSep = 58;
+          const minSep = 105;
           if (sd > 0.1 && sd < minSep) {
             const push = (minSep - sd) * 2.2 * dt;
             e.x += (sdx / sd) * push;
@@ -2746,12 +3168,13 @@ export class GameEngine {
           }
         }
       } else {
-        // Gentle idle return to spawn
+        // Release attack token and gently return to spawn when player leaves aggro or enters an NPC safe zone
+        if (e.hasToken) e.hasToken = false;
         const ds = Math.hypot(e.spawnX - e.x, e.spawnY - e.y);
         if (ds > 20) {
           const ang = Math.atan2(e.spawnY - e.y, e.spawnX - e.x);
-          e.x += Math.cos(ang) * 65 * dt;
-          e.y += Math.sin(ang) * 65 * dt;
+          e.x += Math.cos(ang) * 75 * dt;
+          e.y += Math.sin(ang) * 75 * dt;
           e.walkPhase += 3.5 * dt;
         }
       }
@@ -2759,7 +3182,7 @@ export class GameEngine {
   }
 
   private hitPlayer(rawDamage: number, attacker: EnemyEntity | null) {
-    if (this.isInvisible) return;
+    if (this.isInvisible || this.adminCheats.infiniteHp) return;
 
     // Blade fruit sword immunity (bypassed by Haki!)
     if (
@@ -3143,6 +3566,7 @@ export class GameEngine {
         : null,
       inBoat: this.inBoat,
       inWater: !isLandPoint(this.px, this.py) && !this.inBoat && !this.isFlying,
+      inSafeZone: isPlayerInNpcSafeZone(this.px, this.py, NPCS),
       isFlying: this.isFlying,
       isTransformed: this.isTransformed,
       isInvisible: this.isInvisible,
@@ -3171,6 +3595,7 @@ export class GameEngine {
       dropPositions: this.fruitDrops.map((d) => ({ x: d.x, y: d.y, fruitId: d.fruitId })),
       activeFruitStock: this.stock,
       gachaCooldownSec: Math.max(0, Math.ceil((this.gachaCooldownEndMs - Date.now()) / 1000)),
+      adminCheats: { ...this.adminCheats },
     });
     void fruit;
   }

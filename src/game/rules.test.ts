@@ -24,6 +24,9 @@ import {
   getWaterDamagePerSec,
   isBladeImmune,
   isLogiaImmune,
+  isPlayerInNpcSafeZone,
+  NPC_SAFE_RADIUS_OTHER,
+  NPC_SAFE_RADIUS_QUEST,
   parseSaveData,
   rollGachaFruit,
 } from './rules';
@@ -354,4 +357,16 @@ test('Instinct Lv.1-7 scales max dodges, dodge costs, and vision radius cleanly'
   assert.equal(getInstinctVisionRadius(0), 620);
   assert.equal(getInstinctVisionRadius(5000), 1300);
   assert.equal(getInstinctVisionRadius(9999), 1300);
+});
+
+test('NPC safe zone protects players near Quest Givers and Shop NPCs from aggro', () => {
+  const npcs = [
+    { x: 1000, y: 1000, kind: 'quest' },
+    { x: 1500, y: 1000, kind: 'fruit_dealer' },
+  ];
+  assert.equal(isPlayerInNpcSafeZone(1000 + NPC_SAFE_RADIUS_QUEST - 10, 1000, npcs), true);
+  assert.equal(isPlayerInNpcSafeZone(1000 + NPC_SAFE_RADIUS_QUEST + 30, 1000, npcs), false);
+  assert.equal(isPlayerInNpcSafeZone(1500, 1000 + NPC_SAFE_RADIUS_OTHER - 5, npcs), true);
+  assert.equal(isPlayerInNpcSafeZone(1500, 1000 + NPC_SAFE_RADIUS_OTHER + 25, npcs), false);
+  assert.equal(isPlayerInNpcSafeZone(2000, 2000, npcs), false);
 });

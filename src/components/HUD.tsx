@@ -2,9 +2,11 @@ import {
   Anchor,
   Backpack,
   BarChart3,
+  Crown,
   Map as MapIcon,
   Pause,
   Save,
+  ShieldCheck,
   User,
   Volume2,
   VolumeX,
@@ -17,6 +19,7 @@ import {
   getQuestById,
   getSwordById,
 } from '../game/data';
+import { hasAnyAdminCheatActive } from '../game/adminHelpers';
 import { formatBeli, getAuraSkinMeta, getMasteryForFruitOrMelee } from '../game/rules';
 import type { ActiveModal, HudSnapshot, SkillKey, WeaponSlot } from '../game/types';
 import { FruitArtwork } from './FruitArtwork';
@@ -38,6 +41,7 @@ interface HUDProps {
   onPause: () => void;
   userName: string | null;
   onOpenAuth: (mode: 'login' | 'register') => void;
+  onOpenAdmin: () => void;
 }
 
 export function HUD({
@@ -56,6 +60,7 @@ export function HUD({
   onPause,
   userName,
   onOpenAuth,
+  onOpenAdmin,
 }: HUDProps) {
   const fruit = getFruitById(hud.fruitId);
   const melee = getMeleeById(hud.meleeId);
@@ -219,6 +224,23 @@ export function HUD({
           <button
             type="button"
             tabIndex={-1}
+            title="Admin Panel"
+            aria-label="Mở Admin Panel"
+            onClick={(e) => { e.currentTarget.blur(); onOpenAdmin(); }}
+            className={`relative w-9 h-9 rounded-lg border-2 flex items-center justify-center cursor-pointer ${
+              hasAnyAdminCheatActive(hud.adminCheats)
+                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-slate-950'
+                : 'bg-slate-900/85 hover:bg-slate-800 text-amber-300 border-slate-600'
+            }`}
+          >
+            <Crown className="w-4 h-4" />
+            {hasAnyAdminCheatActive(hud.adminCheats) && (
+              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 border border-slate-950" />
+            )}
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
             title="Tạm dừng (P)"
             aria-label="Tạm dừng trò chơi"
             onClick={(e) => { e.currentTarget.blur(); onPause(); }}
@@ -274,7 +296,7 @@ export function HUD({
               </span>
             </div>
             <span className="font-mono-num text-sm font-extrabold text-emerald-400">
-              ${formatBeli(hud.beli)}
+              {hud.adminCheats.infiniteBeli ? '$∞' : `$${formatBeli(hud.beli)}`}
             </span>
           </div>
 
@@ -284,7 +306,7 @@ export function HUD({
             <div className="absolute inset-y-0 left-0 bg-emerald-500 transition-all duration-100" style={{ width: `${hpPct}%` }} />
             <span className="relative z-10 text-[10px] font-extrabold font-mono-num flex items-center justify-between px-1.5 h-full hud-outline">
               <span>HP</span>
-              <span>{hud.hp}/{hud.maxHp}</span>
+              <span>{hud.adminCheats.infiniteHp ? '∞' : `${hud.hp}/${hud.maxHp}`}</span>
             </span>
           </div>
 
@@ -293,7 +315,7 @@ export function HUD({
             <div className="absolute inset-y-0 left-0 bg-sky-500 transition-all duration-100" style={{ width: `${enPct}%` }} />
             <span className="relative z-10 text-[10px] font-bold font-mono-num flex items-center justify-between px-1.5 h-full hud-outline">
               <span>EN</span>
-              <span>{hud.energy}/{hud.maxEnergy}</span>
+              <span>{hud.adminCheats.infiniteEnergy ? '∞' : `${hud.energy}/${hud.maxEnergy}`}</span>
             </span>
           </div>
 
@@ -319,9 +341,10 @@ export function HUD({
         </div>
       </div>
 
-      {/* Contextual Interact Prompt (Center Bottom above hotbar & skill bar) */}
-      {(hud.nearbyNpc || hud.nearbyFruitDrop || hud.nearbyChest) && (
-        <div className="absolute bottom-[136px] left-1/2 -translate-x-1/2 pointer-events-auto">
+      {/* Center-Bottom: Interact Prompt + Safe-Zone Notice + Hold-to-Charge Bar + Skill Slots (Z, X, C, V, F) + Weapon Hotbar (1–4) */}
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-auto">
+        {/* Contextual Interact Prompt */}
+        {(hud.nearbyNpc || hud.nearbyFruitDrop || hud.nearbyChest) && (
           <button
             type="button"
             onClick={onInteract}
@@ -333,11 +356,16 @@ export function HUD({
                 ? '[E] Mở rương kho báu'
                 : `[E] ${hud.nearbyNpc?.name} (${hud.nearbyNpc?.roleLabel})`}
           </button>
-        </div>
-      )}
+        )}
 
-      {/* Center-Bottom: Hold-to-Charge Bar + Skill Slots (Z, X, C, V, F) + Weapon Hotbar (1–4) */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-auto">
+        {/* Safe-Zone Bottom Notice */}
+        {hud.inSafeZone && (
+          <div className="pointer-events-none flex items-center gap-1.5 px-3.5 py-1 rounded-lg bg-emerald-950/90 border-2 border-emerald-400 text-emerald-100 text-xs font-extrabold shadow-md whitespace-nowrap">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+            <span>Bạn đang ở trong vùng an toàn</span>
+          </div>
+        )}
+
         {/* Hold-to-charge power gauge */}
         {hud.chargingSkill && (
           <div className="w-[240px] bg-slate-900/92 border-2 border-slate-950 rounded-lg px-2.5 py-1.5 shadow-lg">
@@ -365,7 +393,7 @@ export function HUD({
         {activeSkills.length > 0 && (
           <div className="flex items-center gap-1.5">
             {activeSkills.map((sk) => {
-              const locked = currentMastery < sk.masteryReq;
+              const locked = !hud.adminCheats.unlockAllMastery && currentMastery < sk.masteryReq;
               const cd = hud.cooldowns[sk.key] ?? 0;
               const cdMax = Math.max(0.1, hud.cooldownMax[sk.key] ?? 1);
               const isChargingThis = hud.chargingSkill?.key === sk.key;
