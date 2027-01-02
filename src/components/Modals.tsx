@@ -16,6 +16,7 @@ import {
 import { formatBeli, getGachaCost } from '../game/rules';
 import type { ActiveModal, FruitDef, HudSnapshot, MeleeDef, PlayerSaveData } from '../game/types';
 import { FruitArtwork } from './FruitArtwork';
+import { SeaMapShapes } from './SeaMapShapes';
 
 interface ModalsProps {
   modal: ActiveModal;
@@ -244,12 +245,12 @@ export function Modals(props: ModalsProps) {
     );
   }
 
-  // 3. FULL 14-ISLAND SEA 1 WORLD MAP
+  // 3. FULL 17-ZONE SEA 1 WORLD MAP
   if (modal.type === 'map' || modal.type === 'warp') {
     const isWarp = modal.type === 'warp';
     return (
       <ModalShell
-        title={isWarp ? 'World Warp — Chọn Đảo Dịch Chuyển' : 'Bản Đồ Quần Đảo Sea 1 (14 Đảo)'}
+        title={isWarp ? 'World Warp — Chọn Đảo Dịch Chuyển' : 'Bản Đồ Quần Đảo Sea 1 (17 Khu Vực)'}
         subtitle={
           isWarp
             ? 'Kỹ năng C của Trái Portal — nhấn vào bất kỳ hòn đảo nào để dịch chuyển tức thời!'
@@ -261,42 +262,19 @@ export function Modals(props: ModalsProps) {
         <div className="grid grid-cols-1 md:grid-cols-[1.2fr_1fr] gap-4 items-start">
           <div className="relative aspect-square w-full rounded-xl overflow-hidden border-2 border-slate-900 bg-[#0d6fb2]">
             <svg viewBox={`0 0 ${WORLD_SIZE} ${WORLD_SIZE}`} className="w-full h-full">
-              {ISLANDS.map((isl) => (
-                <g
-                  key={isl.id}
-                  onClick={() => isWarp && props.onWarpIsland(isl.id)}
-                  className={isWarp ? 'cursor-pointer' : ''}
-                >
-                  <circle
-                    cx={isl.x}
-                    cy={isl.y}
-                    r={isl.radius * 0.95}
-                    fill={isl.groundColor}
-                    stroke={hud.currentIslandId === isl.id ? '#fef08a' : isl.beachColor}
-                    strokeWidth={hud.currentIslandId === isl.id ? '90' : '60'}
-                  />
-                  <text
-                    x={isl.x}
-                    y={isl.y + isl.radius + 175}
-                    textAnchor="middle"
-                    fontSize="155"
-                    fontWeight="800"
-                    fill="#ffffff"
-                    stroke="#0f172a"
-                    strokeWidth="40"
-                    paintOrder="stroke fill"
-                  >
-                    {isl.viName}
-                  </text>
-                </g>
-              ))}
+              <SeaMapShapes
+                currentIslandId={hud.currentIslandId}
+                showLabels
+                interactive={isWarp}
+                onSelectIsland={props.onWarpIsland}
+              />
               {hud.bossPositions.filter((b) => b.alive).map((b) => (
-                <circle key={b.id} cx={b.x} cy={b.y} r="75" fill="#f59e0b" stroke="#0f172a" strokeWidth="35" />
+                <circle key={b.id} cx={b.x} cy={b.y} r="145" fill="#f59e0b" stroke="#0f172a" strokeWidth="65" />
               ))}
               {hud.dropPositions.map((d, idx) => (
-                <rect key={idx} x={d.x - 65} y={d.y - 65} width="130" height="130" fill="#ec4899" stroke="#fff" strokeWidth="25" />
+                <rect key={idx} x={d.x - 125} y={d.y - 125} width="250" height="250" fill="#ec4899" stroke="#fff" strokeWidth="50" />
               ))}
-              <circle cx={hud.playerX} cy={hud.playerY} r="110" fill="#ef4444" stroke="#ffffff" strokeWidth="50" />
+              <circle cx={hud.playerX} cy={hud.playerY} r="215" fill="#ef4444" stroke="#ffffff" strokeWidth="95" />
             </svg>
           </div>
 

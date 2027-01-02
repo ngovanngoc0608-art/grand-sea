@@ -30,6 +30,7 @@ import {
   getBoatCost,
   getExpToNext,
   getGachaCost,
+  getIslandDimensions,
   getMasteryForFruitOrMelee,
   getWaterDamagePerSec,
   isBladeImmune,
@@ -426,8 +427,12 @@ export class GameEngine {
 
   public respawnPlayer() {
     const island = getIslandById(this.save.respawnIslandId);
+    const { ry } = getIslandDimensions(island);
     this.px = island.x;
-    this.py = island.id === 'starter' ? island.y - 120 : island.y + 80;
+    this.py =
+      island.id === 'starter' || island.id === 'marine_starter'
+        ? island.y - Math.round(ry * 0.44)
+        : island.y + Math.round(ry * 0.22);
     this.pvx = 0;
     this.pvy = 0;
     this.inBoat = false;
@@ -454,29 +459,29 @@ export class GameEngine {
       }
 
       for (let i = 0; i < count; i++) {
-        // Place Starter Island mobs strictly on the southern combat arc away from the northern NPC plaza
+        // Place Pirate & Marine Starter mobs strictly on the southern combat arc away from northern NPC plazas
         let sx = island.x;
         let sy = island.y;
+        const { rx, ry } = getIslandDimensions(island);
         if (type.spawnOffset && type.isBoss) {
           sx = island.x + type.spawnOffset.x;
           sy = island.y + type.spawnOffset.y;
-        } else if (type.islandId === 'starter') {
-          const isTrainee = type.id === 'trainee';
-          const arcAngle = isTrainee
-            ? Math.PI * 0.54 + (Math.PI * 0.24 * i) / Math.max(1, count - 1)
-            : Math.PI * 0.18 + (Math.PI * 0.24 * i) / Math.max(1, count - 1);
-          const dist = island.radius * (i % 2 === 0 ? 0.6 : 0.72);
-          sx = island.x + Math.cos(arcAngle) * dist;
-          sy = island.y + Math.sin(arcAngle) * dist;
+        } else if (type.islandId === 'starter' || type.islandId === 'marine_starter') {
+          const arcAngle = Math.PI * 0.24 + (Math.PI * 0.52 * i) / Math.max(1, count - 1);
+          sx = island.x + Math.cos(arcAngle) * (rx * 0.62);
+          sy = island.y + Math.sin(arcAngle) * (ry * 0.62);
+        } else if (type.islandId === 'colosseum') {
+          const arcAngle = Math.PI * 0.12 + (Math.PI * 0.76 * i) / Math.max(1, count - 1);
+          const distScale = 0.38 + typeGroupIdx * 0.18;
+          sx = island.x + Math.cos(arcAngle) * (rx * distScale);
+          sy = island.y + Math.sin(arcAngle) * (ry * distScale) + 35;
         } else {
           const angle =
             (Math.PI * 2 * i) / count +
             (type.isBoss ? -Math.PI / 2 : 0.35 + typeGroupIdx * 1.05);
-          const dist = type.isBoss
-            ? island.radius * 0.42
-            : island.radius * (0.48 + (i % 2) * 0.16);
-          sx = island.x + Math.cos(angle) * dist;
-          sy = island.y + Math.sin(angle) * dist;
+          const factor = type.isBoss ? 0.42 : 0.48 + (i % 2) * 0.14;
+          sx = island.x + Math.cos(angle) * (rx * factor);
+          sy = island.y + Math.sin(angle) * (ry * factor);
         }
         const rolledHaki = Math.random() < (type.hakiChance ?? 0);
         this.enemies.push({
@@ -1001,9 +1006,13 @@ export class GameEngine {
 
   public warpToIsland(islandId: string) {
     const isl = getIslandById(islandId);
+    const { ry } = getIslandDimensions(isl);
     this.spawnBurst(this.px, this.py, '#818cf8', 22, 220, 'ring');
     this.px = isl.x;
-    this.py = isl.y + 80;
+    this.py =
+      isl.id === 'starter' || isl.id === 'marine_starter'
+        ? isl.y - Math.round(ry * 0.44)
+        : isl.y + Math.round(ry * 0.22);
     this.inBoat = false;
     this.isFlying = false;
     this.camX = this.px;
@@ -1032,9 +1041,10 @@ export class GameEngine {
       // Disembark to nearest land if close, otherwise stay at water surface
       const land = findIslandAtPoint(this.px, this.py, 75);
       if (land) {
+        const { rx, ry } = getIslandDimensions(land);
         const ang = Math.atan2(this.py - land.y, this.px - land.x);
-        this.px = land.x + Math.cos(ang) * (land.radius - 30);
-        this.py = land.y + Math.sin(ang) * (land.radius - 30);
+        this.px = land.x + Math.cos(ang) * Math.max(40, rx - 55);
+        this.py = land.y + Math.sin(ang) * Math.max(40, ry - 55);
       }
       this.inBoat = false;
       this.showToast('Đã rời thuyền.');
@@ -1043,22 +1053,23 @@ export class GameEngine {
     }
 
     // Must be near water or in water to summon boat
-    const nearestIsland = findIslandAtPoint(this.px, this.py, 55);
+    const nearestIsland = findIslandAtPoint(this.px, this.py, 75);
     let spawnX = this.px;
     let spawnY = this.py;
 
     if (nearestIsland) {
       // Push boat out into the ocean beside the island
+      const { rx, ry } = getIslandDimensions(nearestIsland);
       const ang = Math.atan2(this.py - nearestIsland.y, this.px - nearestIsland.x);
-      const rx = nearestIsland.shape === 'oval' ? nearestIsland.radius * 1.12 : nearestIsland.radius;
-      const pushDist = rx + 65;
-      const distFromCenter = Math.hypot(this.px - nearestIsland.x, this.py - nearestIsland.y);
-      if (distFromCenter < rx * 0.45) {
+      const pushX = rx + 90;
+      const pushY = ry + 90;
+      const normDist = Math.hypot((this.px - nearestIsland.x) / Math.max(1, rx), (this.py - nearestIsland.y) / Math.max(1, ry));
+      if (normDist < 0.45) {
         this.showToast('Hãy ra sát bờ biển để gọi Thuyền Gỗ [B]!');
         return;
       }
-      spawnX = nearestIsland.x + Math.cos(ang) * pushDist;
-      spawnY = nearestIsland.y + Math.sin(ang) * pushDist;
+      spawnX = nearestIsland.x + Math.cos(ang) * pushX;
+      spawnY = nearestIsland.y + Math.sin(ang) * pushY;
     }
 
     if (!canMoveBoatTo(spawnX, spawnY, WORLD_SIZE)) {
@@ -1929,10 +1940,10 @@ export class GameEngine {
         this.py = ny;
       }
     } else {
-      let speed = 225;
-      if (this.inBoat) speed = 415;
+      let speed = 235;
+      if (this.inBoat) speed = 540;
       else if (this.isFlying) {
-        speed = fruit?.id === 'light' ? 560 : fruit?.id === 'dough' ? 430 : fruit?.id === 'dragon' ? 420 : 370;
+        speed = fruit?.id === 'light' ? 650 : fruit?.id === 'dough' ? 490 : fruit?.id === 'dragon' ? 480 : 420;
         this.energy = Math.max(0, this.energy - dt * 5.5);
         if (this.energy <= 2) {
           this.isFlying = false;
@@ -2137,7 +2148,7 @@ export class GameEngine {
           } else if (sig === 'shark_dash' || sig === 'warden_slash' || sig === 'flash_combo') {
             const tx = e.x + Math.cos(ang) * Math.min(180, distToPlayer + 36);
             const ty = e.y + Math.sin(ang) * Math.min(180, distToPlayer + 36);
-            if (Math.hypot(tx - isl.x, ty - isl.y) < isl.radius - 28) {
+            if (findIslandAtPoint(tx, ty, -22)?.id === isl.id) {
               this.spawnBurst(e.x, e.y, '#e2e8f0', 8, 90, 'circle');
               e.x = tx;
               e.y = ty;
@@ -2378,7 +2389,7 @@ export class GameEngine {
           const bx = this.px - Math.cos(ang) * 58;
           const by = this.py - Math.sin(ang) * 58;
           const isl = getIslandById(e.type.islandId);
-          if (Math.hypot(bx - isl.x, by - isl.y) < isl.radius - 28) {
+          if (findIslandAtPoint(bx, by, -22)?.id === isl.id) {
             this.spawnBurst(e.x, e.y, '#f8fafc', 10, 95, 'circle');
             e.x = bx;
             e.y = by;
@@ -2399,9 +2410,9 @@ export class GameEngine {
           const moveSpd = e.type.speed;
           const nx = e.x + Math.cos(ang) * moveSpd * dt;
           const ny = e.y + Math.sin(ang) * moveSpd * dt;
-          // Keep enemies on their own island
+          // Keep enemies on their own island (shape-aware, including Jungle bridge & wide islands)
           const isl = getIslandById(e.type.islandId);
-          if (Math.hypot(nx - isl.x, ny - isl.y) < isl.radius - 28) {
+          if (findIslandAtPoint(nx, ny, -22)?.id === isl.id) {
             e.x = nx;
             e.y = ny;
             e.walkPhase += moveSpd * dt * 0.06;
@@ -2410,7 +2421,7 @@ export class GameEngine {
           const nx = e.x - Math.cos(ang) * e.type.speed * 0.8 * dt;
           const ny = e.y - Math.sin(ang) * e.type.speed * 0.8 * dt;
           const isl = getIslandById(e.type.islandId);
-          if (Math.hypot(nx - isl.x, ny - isl.y) < isl.radius - 28) {
+          if (findIslandAtPoint(nx, ny, -22)?.id === isl.id) {
             e.x = nx;
             e.y = ny;
           }
@@ -2687,7 +2698,7 @@ export class GameEngine {
               const isl = getIslandById(e.type.islandId);
               const kx = e.x + Math.cos(ang) * (p.knockback * 0.14);
               const ky = e.y + Math.sin(ang) * (p.knockback * 0.14);
-              if (Math.hypot(kx - isl.x, ky - isl.y) < isl.radius - 24) {
+              if (findIslandAtPoint(kx, ky, -20)?.id === isl.id) {
                 e.x = kx;
                 e.y = ky;
               }
@@ -2758,7 +2769,7 @@ export class GameEngine {
                 const isl = getIslandById(e.type.islandId);
                 const kx = e.x + Math.cos(ang) * (a.knockback * 0.16);
                 const ky = e.y + Math.sin(ang) * (a.knockback * 0.16);
-                if (Math.hypot(kx - isl.x, ky - isl.y) < isl.radius - 24) {
+                if (findIslandAtPoint(kx, ky, -20)?.id === isl.id) {
                   e.x = kx;
                   e.y = ky;
                 }
@@ -2895,11 +2906,16 @@ export class GameEngine {
 
     this.drawOceanWaves(ctx);
 
-    // Render islands visible in viewport
+    // Draw vertical cloud-stream connectors linking the 3 stacked Skylands tiers
+    this.drawSkyTierStreams(ctx);
+
+    // Render islands visible in viewport (accounting for wide islands & bridged sub-islands)
     for (const isl of ISLANDS) {
+      const { rx, ry } = getIslandDimensions(isl);
+      const extraX = isl.subIsland ? isl.subIsland.dx + isl.subIsland.r : 0;
       if (
-        Math.abs(isl.x - this.camX) > this.viewW * 0.7 + isl.radius + 140 ||
-        Math.abs(isl.y - this.camY) > this.viewH * 0.7 + isl.radius + 140
+        Math.abs(isl.x + extraX * 0.4 - this.camX) > this.viewW * 0.72 + rx + extraX * 0.6 + 140 ||
+        Math.abs(isl.y - this.camY) > this.viewH * 0.72 + ry + 140
       ) {
         continue;
       }
@@ -3030,41 +3046,457 @@ export class GameEngine {
     }
   }
 
+  private drawSkyTierStreams(ctx: CanvasRenderingContext2D) {
+    const low = getIslandById('lower_sky');
+    const mid = getIslandById('mid_sky');
+    const top = getIslandById('upper_sky');
+    if (!low || !mid || !top) return;
+
+    const pairs: [IslandDef, IslandDef][] = [
+      [low, mid],
+      [mid, top],
+    ];
+    for (const [a, b] of pairs) {
+      const drift = Math.sin(this.worldTime * 1.8) * 10;
+      ctx.save();
+      // Soft glowing sky column / cloud bridge linking vertical tiers
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+      ctx.fillRect(a.x - 56, b.y + 80, 112, a.y - b.y - 160);
+      ctx.fillStyle = 'rgba(254, 249, 195, 0.75)';
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 3;
+      const steps = 4;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / (steps + 1);
+        const cy = a.y + (b.y - a.y) * t;
+        const cx = a.x + (i % 2 === 0 ? drift : -drift);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 38, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawRoundedRectPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  }
+
   private drawIsland(ctx: CanvasRenderingContext2D, isl: IslandDef) {
-    const rx = isl.shape === 'oval' ? isl.radius * 1.12 : isl.radius;
-    const ry = isl.radius;
+    const { rx, ry } = getIslandDimensions(isl);
+    const foamPulse = Math.sin(this.worldTime * 2 + isl.x * 0.01) * 5;
 
-    // Shallow turquoise sea foam ring
-    const foamPulse = Math.sin(this.worldTime * 2 + isl.x * 0.01) * 6;
-    ctx.fillStyle = isl.isSky ? 'rgba(255,255,255,0.45)' : 'rgba(125, 211, 252, 0.42)';
-    ctx.beginPath();
-    ctx.ellipse(isl.x, isl.y, rx + 34 + foamPulse, ry + 34 + foamPulse, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.save();
 
-    // Beach / outer border
-    ctx.fillStyle = isl.beachColor;
-    ctx.strokeStyle = isl.isSky ? '#e2e8f0' : 'rgba(15, 23, 42, 0.28)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.ellipse(isl.x, isl.y, rx + 12, ry + 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    // --- 1. Base Water Foam / Cloud Halo / Silhouette Shape ---
+    if (isl.shape === 'square_outpost' || isl.shape === 'rect_fortress') {
+      const cr = isl.shape === 'square_outpost' ? 22 : 16;
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.42)';
+      this.drawRoundedRectPath(ctx, isl.x - rx - 30 - foamPulse, isl.y - ry - 30 - foamPulse, (rx + 30 + foamPulse) * 2, (ry + 30 + foamPulse) * 2, cr + 20);
+      ctx.fill();
 
-    // Main ground surface
-    ctx.fillStyle = isl.groundColor;
-    ctx.beginPath();
-    ctx.ellipse(isl.x, isl.y, rx - 14, ry - 14, 0, 0, Math.PI * 2);
-    ctx.fill();
+      ctx.fillStyle = isl.beachColor;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+      ctx.lineWidth = 4;
+      this.drawRoundedRectPath(ctx, isl.x - rx - 10, isl.y - ry - 10, (rx + 10) * 2, (ry + 10) * 2, cr + 6);
+      ctx.fill();
+      ctx.stroke();
 
-    // Inner bevel/highlight ring
-    ctx.strokeStyle = isl.edgeColor;
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.ellipse(isl.x, isl.y, rx - 20, ry - 20, 0, 0, Math.PI * 2);
-    ctx.stroke();
+      ctx.fillStyle = isl.groundColor;
+      this.drawRoundedRectPath(ctx, isl.x - rx + 12, isl.y - ry + 12, (rx - 12) * 2, (ry - 12) * 2, cr);
+      ctx.fill();
+
+      ctx.strokeStyle = isl.edgeColor;
+      ctx.lineWidth = isl.shape === 'rect_fortress' ? 14 : 10;
+      this.drawRoundedRectPath(ctx, isl.x - rx + 18, isl.y - ry + 18, (rx - 18) * 2, (ry - 18) * 2, cr);
+      ctx.stroke();
+
+      // Inner courtyard lines for Prison / Marine Starter
+      if (isl.shape === 'rect_fortress') {
+        ctx.strokeStyle = '#57534e';
+        ctx.lineWidth = 8;
+        ctx.strokeRect(isl.x - rx + 46, isl.y - ry + 42, (rx - 46) * 2, (ry - 42) * 2);
+        // Gate opening facing east dock
+        ctx.fillStyle = isl.groundColor;
+        ctx.fillRect(isl.x + rx - 54, isl.y - 46, 22, 92);
+      } else {
+        // Marine outpost tiled plaza cross-lines
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.14)';
+        ctx.fillRect(isl.x - rx + 50, isl.y - 48, (rx - 50) * 2, 96);
+        ctx.fillRect(isl.x - 42, isl.y - ry + 26, 84, (ry - 26) * 2);
+      }
+    } else if (isl.shape === 'irregular_circle') {
+      // Slightly organic wobbly Pirate Starter silhouette
+      const drawWobble = (pad: number) => {
+        ctx.beginPath();
+        const pts = 24;
+        for (let i = 0; i <= pts; i++) {
+          const a = (Math.PI * 2 * i) / pts;
+          const wob = 1 + Math.sin(a * 3 + 0.4) * 0.06 + Math.cos(a * 5 - 0.8) * 0.035;
+          const px = isl.x + Math.cos(a) * (rx + pad) * wob;
+          const py = isl.y + Math.sin(a) * (ry + pad) * wob;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      };
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.42)';
+      drawWobble(30 + foamPulse);
+      ctx.fill();
+      ctx.fillStyle = isl.beachColor;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 4;
+      drawWobble(10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isl.groundColor;
+      drawWobble(-12);
+      ctx.fill();
+      ctx.strokeStyle = isl.edgeColor;
+      ctx.lineWidth = 9;
+      drawWobble(-18);
+      ctx.stroke();
+    } else if (isl.shape === 'semicircle') {
+      // Pirate Village flat semicircle with straight eastern bayfront edge
+      const drawSemi = (pad: number) => {
+        const flatX = isl.x + rx * 0.62 + pad;
+        ctx.beginPath();
+        ctx.moveTo(flatX, isl.y - (ry + pad) * 0.78);
+        ctx.ellipse(isl.x, isl.y, rx + pad, ry + pad, 0, -Math.PI * 0.34, Math.PI * 0.34, true);
+        ctx.closePath();
+      };
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.42)';
+      drawSemi(30 + foamPulse);
+      ctx.fill();
+      ctx.fillStyle = isl.beachColor;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.3)';
+      ctx.lineWidth = 4;
+      drawSemi(10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isl.groundColor;
+      drawSemi(-12);
+      ctx.fill();
+      ctx.strokeStyle = isl.edgeColor;
+      ctx.lineWidth = 9;
+      drawSemi(-17);
+      ctx.stroke();
+      // Stone quay promenade along flat east bay
+      ctx.fillStyle = '#d6d3d1';
+      ctx.strokeStyle = '#57534e';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(isl.x + rx * 0.62 - 42, isl.y - ry * 0.66, 30, ry * 1.32);
+      ctx.strokeRect(isl.x + rx * 0.62 - 42, isl.y - ry * 0.66, 30, ry * 1.32);
+      // Village cobble main street
+      ctx.fillStyle = 'rgba(214, 211, 209, 0.58)';
+      ctx.fillRect(isl.x - rx * 0.65, isl.y - 26, rx * 1.15, 52);
+    } else if (isl.shape === 'cloud_tier') {
+      // Billowing cloud-puff rim for 3-tier Skylands
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx + 36 + foamPulse, ry + 32 + foamPulse, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Fluffy cloud scallops around perimeter
+      ctx.fillStyle = isl.beachColor;
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 3;
+      const puffs = 14;
+      for (let i = 0; i < puffs; i++) {
+        const a = (Math.PI * 2 * i) / puffs;
+        const cx = isl.x + Math.cos(a) * (rx - 8);
+        const cy = isl.y + Math.sin(a) * (ry - 8);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.fillStyle = isl.groundColor;
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx - 8, ry - 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = isl.edgeColor;
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx - 18, ry - 18, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      // Golden stone steps pointing toward next tier
+      if (isl.tier === 3) {
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.25)';
+        ctx.beginPath();
+        ctx.ellipse(isl.x, isl.y - 30, rx * 0.56, ry * 0.48, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Standard elliptical base (with custom overlays per shape!)
+      ctx.fillStyle = isl.isSky ? 'rgba(255,255,255,0.45)' : 'rgba(125, 211, 252, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx + 34 + foamPulse, ry + 34 + foamPulse, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = isl.beachColor;
+      ctx.strokeStyle = isl.isSky ? '#e2e8f0' : 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx + 12, ry + 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isl.groundColor;
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx - 14, ry - 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = isl.edgeColor;
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx - 20, ry - 20, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // --- 2. Special Terrain / Architectural Overlays ---
+    if (isl.shape === 'walled_circle') {
+      // Middle Town surrounding stone walls with south gate opening
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, rx - 46, -Math.PI * 0.42, Math.PI * 0.42, false);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, rx - 46, Math.PI * 0.58, Math.PI * 1.58, false);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.42)';
+      ctx.fillRect(isl.x - 32, isl.y - ry + 60, 64, (ry - 60) * 2);
+      ctx.fillRect(isl.x - rx + 60, isl.y - 32, (rx - 60) * 2, 64);
+    }
+
+    if (isl.shape === 'colosseum_ring') {
+      // Massive Roman amphitheater tiers occupying nearly the whole island
+      ctx.fillStyle = '#c8b28e';
+      ctx.strokeStyle = '#785f3b';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, rx - 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#d9c5a2';
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, rx - 78, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Radial seat aisle dividers
+      ctx.strokeStyle = 'rgba(120, 95, 59, 0.42)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 12; i++) {
+        const a = (Math.PI * 2 * i) / 12;
+        ctx.beginPath();
+        ctx.moveTo(isl.x + Math.cos(a) * (rx - 130), isl.y + Math.sin(a) * (ry - 130));
+        ctx.lineTo(isl.x + Math.cos(a) * (rx - 30), isl.y + Math.sin(a) * (ry - 30));
+        ctx.stroke();
+      }
+      // Central sandy fighting arena floor
+      ctx.fillStyle = '#f3e1bd';
+      ctx.strokeStyle = '#9a7b4f';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, rx - 130, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (isl.shape === 'jungle_bridge' && isl.subIsland) {
+      const sx = isl.x + isl.subIsland.dx;
+      const sy = isl.y + isl.subIsland.dy;
+      const sr = isl.subIsland.r;
+
+      // Sub-island sea foam + beach + lush ground
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.42)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr + 28 + foamPulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Walkable Wooden Bridge connecting main island and east sub-island
+      const bLeft = isl.x + rx - 46;
+      const bRight = sx - sr + 46;
+      const bw = bRight - bLeft;
+      ctx.fillStyle = '#78350f';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 3;
+      ctx.fillRect(bLeft, sy - 34, bw, 68);
+      ctx.strokeRect(bLeft, sy - 34, bw, 68);
+      ctx.strokeStyle = '#b45309';
+      ctx.lineWidth = 4;
+      for (let px = bLeft + 14; px < bRight - 8; px += 20) {
+        ctx.beginPath();
+        ctx.moveTo(px, sy - 31);
+        ctx.lineTo(px, sy + 31);
+        ctx.stroke();
+      }
+      // Rope handrails
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(bLeft, sy - 30);
+      ctx.lineTo(bRight, sy - 30);
+      ctx.moveTo(bLeft, sy + 30);
+      ctx.lineTo(bRight, sy + 30);
+      ctx.stroke();
+
+      // Sub-island land
+      ctx.fillStyle = isl.beachColor;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr + 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isl.groundColor;
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr - 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = isl.edgeColor;
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr - 18, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (isl.shape === 'stepped_mountain') {
+      // Frozen Village stepped snow terraces ascending toward northern peak
+      const steps = [
+        { ox: 0, oy: -25, s: 0.72, fill: '#f0f9ff', stroke: '#38bdf8' },
+        { ox: 0, oy: -55, s: 0.48, fill: '#f8fafc', stroke: '#0ea5e9' },
+        { ox: 0, oy: -82, s: 0.26, fill: '#ffffff', stroke: '#0284c7' },
+      ];
+      for (const st of steps) {
+        ctx.fillStyle = st.fill;
+        ctx.strokeStyle = st.stroke;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(isl.x + st.ox, isl.y + st.oy, rx * st.s, ry * st.s, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    if (isl.shape === 'volcano') {
+      // Glowing lava moat pools around foot of Magma Village volcano
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, rx - 58, 0.25, Math.PI * 0.85);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, rx - 58, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+      // Elevated volcanic cone
+      ctx.fillStyle = '#57534e';
+      ctx.strokeStyle = '#292524';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y - 10, rx * 0.56, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Glowing caldera peak
+      const pulse = Math.sin(this.worldTime * 3) * 6;
+      ctx.fillStyle = '#ea580c';
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y - 10, rx * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y - 10, rx * 0.16 + pulse, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (isl.shape === 'marine_citadel') {
+      // Multi-tiered fortified stone courtyards
+      ctx.fillStyle = '#cbd5e1';
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 10;
+      ctx.fillRect(isl.x - rx * 0.72, isl.y - ry * 0.68, rx * 1.44, ry * 1.36);
+      ctx.strokeRect(isl.x - rx * 0.72, isl.y - ry * 0.68, rx * 1.44, ry * 1.36);
+      // Inner elevated garrison tier
+      ctx.fillStyle = '#e2e8f0';
+      ctx.strokeStyle = '#1e40af';
+      ctx.lineWidth = 8;
+      ctx.fillRect(isl.x - rx * 0.44, isl.y - ry * 0.48, rx * 0.88, ry * 0.82);
+      ctx.strokeRect(isl.x - rx * 0.44, isl.y - ry * 0.48, rx * 0.88, ry * 0.82);
+      // Central Marine parade walkway
+      ctx.fillStyle = '#3b82f6';
+      ctx.fillRect(isl.x - 28, isl.y + ry * 0.34, 56, ry * 0.64);
+    }
+
+    if (isl.shape === 'underwater_dome') {
+      // Giant glowing glass bubble dome covering the whole wide seabed city
+      const g = ctx.createRadialGradient(
+        isl.x - rx * 0.25, isl.y - ry * 0.28, 40,
+        isl.x, isl.y, rx * 0.96,
+      );
+      g.addColorStop(0, 'rgba(224, 242, 254, 0.26)');
+      g.addColorStop(0.7, 'rgba(56, 189, 248, 0.08)');
+      g.addColorStop(1, 'rgba(186, 230, 253, 0.46)');
+      ctx.fillStyle = g;
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.85)';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.ellipse(isl.x, isl.y, rx + 8, ry + 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Coral residential district ground highlight
+      ctx.fillStyle = 'rgba(103, 232, 249, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(isl.x + 190, isl.y + 40, 210, 145, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (isl.shape === 'canal_city') {
+      // Wide industrial city water canals + stone footbridges
+      ctx.fillStyle = '#0ea5e9';
+      ctx.strokeStyle = '#0369a1';
+      ctx.lineWidth = 3;
+      // Horizontal canal arms
+      ctx.fillRect(isl.x - rx + 75, isl.y - 26, (rx - 75) * 2, 52);
+      ctx.strokeRect(isl.x - rx + 75, isl.y - 26, (rx - 75) * 2, 52);
+      // Vertical canal
+      ctx.fillRect(isl.x - 28, isl.y - ry + 65, 56, (ry - 65) * 2);
+      ctx.strokeRect(isl.x - 28, isl.y - ry + 65, 56, (ry - 65) * 2);
+      // Stone bridges crossing the canals
+      const bridges = [
+        { x: isl.x - 230, y: isl.y - 34, w: 68, h: 68 },
+        { x: isl.x + 162, y: isl.y - 34, w: 68, h: 68 },
+        { x: isl.x - 36, y: isl.y - 190, w: 72, h: 52 },
+        { x: isl.x - 36, y: isl.y + 138, w: 72, h: 52 },
+      ];
+      ctx.fillStyle = '#e2e8f0';
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 3;
+      for (const b of bridges) {
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+      }
+      // Stone plaza around central Royal Fountain
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.arc(isl.x, isl.y, 128, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
 
     // Wooden dock
     if (isl.dockSide) {
+      const dockEdgeX = isl.shape === 'semicircle' ? rx * 0.62 : rx;
       ctx.fillStyle = '#92400e';
       ctx.strokeStyle = '#451a03';
       ctx.lineWidth = 3;
@@ -3075,65 +3507,57 @@ export class GameEngine {
         ctx.fillRect(isl.x - 32, isl.y + ry - 20, 64, 72);
         ctx.strokeRect(isl.x - 32, isl.y + ry - 20, 64, 72);
       } else if (isl.dockSide === 'east') {
-        ctx.fillRect(isl.x + rx - 20, isl.y - 32, 72, 64);
-        ctx.strokeRect(isl.x + rx - 20, isl.y - 32, 72, 64);
+        ctx.fillRect(isl.x + dockEdgeX - 20, isl.y - 32, 72, 64);
+        ctx.strokeRect(isl.x + dockEdgeX - 20, isl.y - 32, 72, 64);
       } else {
         ctx.fillRect(isl.x - rx - 52, isl.y - 32, 72, 64);
         ctx.strokeRect(isl.x - rx - 52, isl.y - 32, 72, 64);
       }
     }
 
-    // Underwater dome glass sheen
-    if (isl.isUnderwater) {
-      ctx.strokeStyle = 'rgba(186, 230, 253, 0.72)';
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.ellipse(isl.x, isl.y, rx + 6, ry + 6, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Subtle cobblestone plaza path for Starter & Middle Town
+    // Subtle cobblestone plaza path for Pirate Starter & Middle Town
     if (isl.id === 'starter' || isl.id === 'middle_town') {
-      ctx.fillStyle = 'rgba(241, 245, 249, 0.32)';
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.36)';
       ctx.beginPath();
-      ctx.ellipse(isl.x, isl.id === 'starter' ? isl.y - 110 : isl.y, 145, 76, 0, 0, Math.PI * 2);
+      ctx.ellipse(isl.x, isl.id === 'starter' ? isl.y - 105 : isl.y, isl.id === 'starter' ? 128 : 145, 68, 0, 0, Math.PI * 2);
       ctx.fill();
-      // Connecting walkway to dock
-      ctx.fillRect(isl.x - 26, isl.id === 'starter' ? isl.y - ry - 12 : isl.y + 40, 52, isl.id === 'starter' ? ry - 140 : ry - 40);
+      ctx.fillRect(isl.x - 24, isl.id === 'starter' ? isl.y - ry - 12 : isl.y + 40, 48, isl.id === 'starter' ? ry - 120 : ry - 40);
     }
 
     // Grass tufts / ground pebbles for liveliness
     if (isl.biome === 'starter' || isl.biome === 'jungle' || isl.biome === 'pirate_village' || isl.biome === 'middle_town' || isl.biome === 'fountain') {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
       for (let i = 0; i < 10; i++) {
         const a = (Math.PI * 2 * i) / 10 + 0.3;
-        const r = isl.radius * (i % 2 === 0 ? 0.62 : 0.78);
+        const f = i % 2 === 0 ? 0.62 : 0.78;
         ctx.beginPath();
-        ctx.arc(isl.x + Math.cos(a) * r, isl.y + Math.sin(a) * r, 3.5, 0, Math.PI * 2);
+        ctx.arc(isl.x + Math.cos(a) * rx * f, isl.y + Math.sin(a) * ry * f, 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    // Island props
+    // Island props & landmarks
     for (const prop of isl.props) {
       if (prop.kind === 'chest') continue;
       this.drawProp(ctx, isl.x + prop.x, isl.y + prop.y, prop);
     }
 
-    // Only draw painted island name when player is NOT right on that island (HUD already shows current island)
-    const playerOnThis = Math.hypot(this.px - isl.x, this.py - isl.y) <= isl.radius + 90;
+    // Painted island name when player is NOT right on that island
+    const playerOnThis = findIslandAtPoint(this.px, this.py, 70)?.id === isl.id;
     if (!playerOnThis) {
       ctx.save();
       ctx.font = '800 18px "Bricolage Grotesque", "Be Vietnam Pro", sans-serif';
       ctx.textAlign = 'center';
       ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.75)';
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.78)';
       const label = `${isl.viName} · Lv.${isl.levelRange[0]}-${isl.levelRange[1]}`;
       ctx.strokeText(label, isl.x, isl.y + ry + 34);
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = isl.isSky ? '#fef08a' : isl.isUnderwater ? '#67e8f9' : '#ffffff';
       ctx.fillText(label, isl.x, isl.y + ry + 34);
       ctx.restore();
     }
+
+    ctx.restore();
   }
 
   private drawProp(ctx: CanvasRenderingContext2D, x: number, y: number, prop: IslandProp) {
@@ -3198,6 +3622,202 @@ export class GameEngine {
       ctx.stroke();
       ctx.fillStyle = '#78350f';
       ctx.fillRect(-10, 4, 20, 24);
+    } else if (prop.kind === 'windmill') {
+      // Pirate Village giant rotating windmill
+      ctx.fillStyle = 'rgba(15,23,42,0.22)';
+      ctx.beginPath();
+      ctx.ellipse(0, 26, 36, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f5f5f4';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-26, 26);
+      ctx.lineTo(-18, -56);
+      ctx.lineTo(18, -56);
+      ctx.lineTo(26, 26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#b91c1c';
+      ctx.beginPath();
+      ctx.moveTo(-22, -56);
+      ctx.lineTo(0, -82);
+      ctx.lineTo(22, -56);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-8, 2, 16, 24);
+      // Turning sails
+      ctx.save();
+      ctx.translate(0, -44);
+      ctx.rotate(this.worldTime * 0.9);
+      for (let i = 0; i < 4; i++) {
+        ctx.rotate(Math.PI / 2);
+        ctx.fillStyle = '#fef3c7';
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 2.5;
+        ctx.fillRect(-6, -54, 12, 46);
+        ctx.strokeRect(-6, -54, 12, 46);
+      }
+      ctx.fillStyle = '#451a03';
+      ctx.beginPath();
+      ctx.arc(0, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (prop.kind === 'pyramid') {
+      // Giant stepped desert pyramid
+      ctx.fillStyle = 'rgba(15,23,42,0.2)';
+      ctx.beginPath();
+      ctx.ellipse(8, 36, 98, 28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#d97706';
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -88);
+      ctx.lineTo(-92, 36);
+      ctx.lineTo(92, 36);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Sunlit right face
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.moveTo(0, -88);
+      ctx.lineTo(0, 36);
+      ctx.lineTo(92, 36);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Pyramid entrance
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(-14, 10, 28, 26);
+    } else if (prop.kind === 'dune') {
+      ctx.fillStyle = '#eab308';
+      ctx.strokeStyle = '#ca8a04';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(-64, 16);
+      ctx.quadraticCurveTo(0, -32, 64, 16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (prop.kind === 'hq_tower') {
+      // Grand Marine Fortress HQ Tower
+      ctx.fillStyle = 'rgba(15,23,42,0.24)';
+      ctx.fillRect(-52, -16, 114, 62);
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 3.5;
+      ctx.fillRect(-52, -46, 104, 86);
+      ctx.strokeRect(-52, -46, 104, 86);
+      ctx.fillStyle = prop.color ?? '#1d4ed8';
+      ctx.fillRect(-38, -92, 76, 48);
+      ctx.strokeRect(-38, -92, 76, 48);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(-20, -118, 40, 28);
+      ctx.strokeRect(-20, -118, 40, 28);
+      // Flagpole
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, -118);
+      ctx.lineTo(0, -148);
+      ctx.stroke();
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(0, -148, 28, 16);
+      // Door
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(-16, 6, 32, 34);
+    } else if (prop.kind === 'factory') {
+      // Industrial Fountain City factory with smokestack
+      ctx.fillStyle = '#991b1b';
+      ctx.strokeStyle = '#450a0a';
+      ctx.lineWidth = 3;
+      ctx.fillRect(-46, -24, 92, 54);
+      ctx.strokeRect(-46, -24, 92, 54);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(22, -74, 18, 52);
+      ctx.strokeRect(22, -74, 18, 52);
+      // Windows
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(-34, -8, 18, 16);
+      ctx.fillRect(-8, -8, 18, 16);
+      // Animated smoke puff
+      const drift = (this.worldTime * 18) % 24;
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+      ctx.beginPath();
+      ctx.arc(31 + drift * 0.4, -84 - drift, 10 + drift * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (prop.kind === 'palace') {
+      // Underwater City Fishman Palace
+      ctx.fillStyle = '#0891b2';
+      ctx.strokeStyle = '#164e63';
+      ctx.lineWidth = 3.5;
+      ctx.fillRect(-68, -28, 136, 70);
+      ctx.strokeRect(-68, -28, 136, 70);
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(0, -28, 42, Math.PI, 0);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#22d3ee';
+      ctx.beginPath();
+      ctx.arc(-50, -28, 22, Math.PI, 0);
+      ctx.arc(50, -28, 22, Math.PI, 0);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0c4a6e';
+      ctx.fillRect(-18, 8, 36, 34);
+    } else if (prop.kind === 'whirlpool') {
+      // Animated whirlpool portal to Underwater City
+      ctx.save();
+      ctx.rotate(this.worldTime * 2.4);
+      for (let r = 46; r >= 12; r -= 10) {
+        ctx.strokeStyle = r > 30 ? '#0284c7' : r > 18 ? '#38bdf8' : '#e0f2fe';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 1.45);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (prop.kind === 'cave') {
+      // Hidden Ice Cave at the foot of Frozen Village mountain
+      ctx.fillStyle = '#93c5fd';
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 8, 48, Math.PI, 0);
+      ctx.lineTo(48, 26);
+      ctx.lineTo(-48, 26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(0, 14, 24, Math.PI, 0);
+      ctx.lineTo(24, 26);
+      ctx.lineTo(-24, 26);
+      ctx.closePath();
+      ctx.fill();
+    } else if (prop.kind === 'temple') {
+      ctx.fillStyle = prop.color ?? '#d97706';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 3;
+      ctx.fillRect(-48, -26, 96, 52);
+      ctx.strokeRect(-48, -26, 96, 52);
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.moveTo(-58, -24);
+      ctx.lineTo(0, -64);
+      ctx.lineTo(58, -24);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#1c1917';
+      ctx.fillRect(-16, -2, 32, 28);
     } else if (prop.kind === 'fountain') {
       ctx.fillStyle = '#cbd5e1';
       ctx.strokeStyle = '#334155';
@@ -3243,6 +3863,16 @@ export class GameEngine {
       const h = prop.kind === 'tower' ? 74 : 52;
       ctx.fillRect(-w / 2, -h + 12, w, h);
       ctx.strokeRect(-w / 2, -h + 12, w, h);
+    } else if (prop.kind === 'arch') {
+      ctx.fillStyle = '#d6c3a3';
+      ctx.strokeStyle = '#57534e';
+      ctx.lineWidth = 3;
+      ctx.fillRect(-46, -48, 20, 62);
+      ctx.strokeRect(-46, -48, 20, 62);
+      ctx.fillRect(26, -48, 20, 62);
+      ctx.strokeRect(26, -48, 20, 62);
+      ctx.fillRect(-52, -56, 104, 18);
+      ctx.strokeRect(-52, -56, 104, 18);
     } else if (prop.kind === 'jail') {
       ctx.fillStyle = '#78716c';
       ctx.fillRect(-38, -32, 76, 56);
@@ -3270,7 +3900,6 @@ export class GameEngine {
       ctx.fill();
       ctx.stroke();
     } else if (prop.kind === 'crate') {
-      // Wooden crate with cross slats
       ctx.fillStyle = 'rgba(15,23,42,0.22)';
       ctx.fillRect(-14, -8, 32, 26);
       ctx.fillStyle = '#b45309';
@@ -3922,46 +4551,77 @@ export class GameEngine {
   }
 
   private drawNpc(ctx: CanvasRenderingContext2D, npc: NpcDef) {
+    const isQuest = npc.kind === 'quest';
+    const isShop =
+      npc.kind === 'fruit_dealer' ||
+      npc.kind === 'fruit_gacha' ||
+      npc.kind === 'sword_dealer' ||
+      npc.kind === 'gun_dealer' ||
+      npc.kind === 'boat_dealer' ||
+      npc.kind === 'melee_dark_step' ||
+      npc.kind === 'melee_electric' ||
+      npc.kind === 'melee_water_kung_fu';
+    const ringColor = isQuest ? '#facc15' : isShop ? '#22c55e' : '#94a3b8';
+    const scale = npc.kind === 'melee_water_kung_fu' ? 1.28 : 1;
+    const isNear = Math.hypot(npc.x - this.px, npc.y - this.py) < 92;
+
+    // Glowing identification ring beneath feet (Yellow=Quest, Green=Shop, Gray=Misc/Secret)
+    const pulse = 1 + Math.sin(this.worldTime * 3.5 + npc.x * 0.01) * 0.08;
+    ctx.save();
+    ctx.fillStyle = isQuest
+      ? 'rgba(250, 204, 21, 0.22)'
+      : isShop
+        ? 'rgba(34, 197, 94, 0.22)'
+        : 'rgba(148, 163, 184, 0.24)';
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = isNear ? 3.5 : 2.5;
+    ctx.beginPath();
+    ctx.ellipse(npc.x, npc.y + 8 * scale, 26 * scale * pulse, 11 * scale * pulse, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
     this.drawBlockyCharacter(ctx, {
       x: npc.x,
       y: npc.y,
+      scale,
       shirtColor: npc.shirtColor,
       pantsColor: '#1e293b',
       hairColor: npc.hairColor,
       hatColor: npc.hatColor,
+      swordColor: npc.kind === 'sword_dealer' ? '#e2e8f0' : undefined,
       walkPhase: Math.sin(this.worldTime * 1.6 + npc.x) * 0.4,
       facing: Math.PI / 2,
     });
 
-    const isNear = Math.hypot(npc.x - this.px, npc.y - this.py) < 92;
     ctx.save();
     ctx.textAlign = 'center';
-    // Floating icon badge for key NPCs
-    if (npc.kind === 'quest') {
-      const bob = Math.sin(this.worldTime * 4) * 3;
-      ctx.font = '800 18px "Bricolage Grotesque", sans-serif';
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = '#0f172a';
-      ctx.strokeText('!', npc.x, npc.y - 62 + bob);
-      ctx.fillStyle = '#facc15';
-      ctx.fillText('!', npc.x, npc.y - 62 + bob);
-    } else if (npc.kind === 'fruit_dealer' || npc.kind === 'fruit_gacha') {
-      const bob = Math.sin(this.worldTime * 4 + 1) * 3;
-      ctx.fillStyle = npc.kind === 'fruit_dealer' ? '#a855f7' : '#ec4899';
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(npc.x - 8, npc.y - 72 + bob, 16, 16, 4);
-      ctx.fill();
-      ctx.stroke();
-    }
+    const headTop = npc.y - 45 * scale;
+    const bob = Math.sin(this.worldTime * 4 + (isShop ? 1 : 0)) * 3;
+    const symbol = isShop ? '$' : '?';
+    const badgeColor = isQuest ? '#facc15' : isShop ? '#22c55e' : '#cbd5e1';
+
+    ctx.fillStyle = badgeColor;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(npc.x, headTop - 22 + bob, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '800 13px "Bricolage Grotesque", sans-serif';
+    ctx.fillStyle = '#0f172a';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(symbol, npc.x, headTop - 21.5 + bob);
+    ctx.textBaseline = 'alphabetic';
+
     ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.88)';
     const label = isNear ? `[E] ${npc.roleLabel}` : npc.roleLabel;
-    ctx.strokeText(label, npc.x, npc.y - 45);
+    ctx.strokeText(label, npc.x, headTop);
     ctx.fillStyle = isNear ? '#facc15' : '#ffffff';
-    ctx.fillText(label, npc.x, npc.y - 45);
+    ctx.fillText(label, npc.x, headTop);
     ctx.restore();
   }
 

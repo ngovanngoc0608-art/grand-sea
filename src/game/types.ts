@@ -12,6 +12,8 @@ export type WeaponSlot = 1 | 2 | 3 | 4; // 1: Melee, 2: Sword, 3: Gun, 4: Blox F
 
 export type IslandBiome =
   | 'starter'
+  | 'marine_starter'
+  | 'mob_island'
   | 'jungle'
   | 'pirate_village'
   | 'desert'
@@ -19,12 +21,33 @@ export type IslandBiome =
   | 'middle_town'
   | 'marine_fortress'
   | 'lower_sky'
+  | 'mid_sky'
   | 'prison'
   | 'colosseum'
   | 'magma'
   | 'underwater'
   | 'upper_sky'
   | 'fountain';
+
+export type IslandShape =
+  | 'circle'
+  | 'oval'
+  | 'cluster'
+  | 'irregular_circle'
+  | 'square_outpost'
+  | 'sandbar'
+  | 'walled_circle'
+  | 'colosseum_ring'
+  | 'jungle_bridge'
+  | 'semicircle'
+  | 'stepped_mountain'
+  | 'rect_fortress'
+  | 'volcano'
+  | 'desert_expanse'
+  | 'marine_citadel'
+  | 'underwater_dome'
+  | 'canal_city'
+  | 'cloud_tier';
 
 export type NpcKind =
   | 'quest'
@@ -138,7 +161,31 @@ export interface GunDef {
 }
 
 export interface IslandProp {
-  kind: 'palm' | 'pine' | 'cactus' | 'rock' | 'house' | 'pillar' | 'tower' | 'fountain' | 'crate' | 'cloud' | 'bubble' | 'crater' | 'jail' | 'arch' | 'chest';
+  kind:
+    | 'palm'
+    | 'pine'
+    | 'cactus'
+    | 'rock'
+    | 'house'
+    | 'pillar'
+    | 'tower'
+    | 'fountain'
+    | 'crate'
+    | 'cloud'
+    | 'bubble'
+    | 'crater'
+    | 'jail'
+    | 'arch'
+    | 'chest'
+    | 'windmill'
+    | 'pyramid'
+    | 'dune'
+    | 'factory'
+    | 'whirlpool'
+    | 'cave'
+    | 'hq_tower'
+    | 'palace'
+    | 'temple';
   x: number;
   y: number;
   scale?: number;
@@ -269,7 +316,11 @@ export interface IslandDef {
   x: number;
   y: number;
   radius: number;
-  shape: 'circle' | 'oval' | 'cluster';
+  rx?: number;
+  ry?: number;
+  shape: IslandShape;
+  subIsland?: { dx: number; dy: number; r: number };
+  tier?: 1 | 2 | 3;
   groundColor: string;
   edgeColor: string;
   beachColor: string;

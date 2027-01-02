@@ -108,13 +108,54 @@ export function getWaterDamagePerSec(params: {
   return Math.max(25, Math.round(params.maxHp * 0.24)); // Drown very fast with Devil Fruit!
 }
 
+export function getIslandDimensions(isl: IslandDef): { rx: number; ry: number } {
+  return {
+    rx: isl.rx ?? (isl.shape === 'oval' ? isl.radius * 1.12 : isl.radius),
+    ry: isl.ry ?? isl.radius,
+  };
+}
+
 export function findIslandAtPoint(x: number, y: number, margin = 0): IslandDef | null {
   for (const isl of ISLANDS) {
+    const { rx, ry } = getIslandDimensions(isl);
     const dx = x - isl.x;
     const dy = y - isl.y;
-    const dist = Math.hypot(dx, dy);
-    const rx = isl.shape === 'oval' ? isl.radius * 1.12 : isl.radius;
-    if (dist <= rx + margin) {
+
+    if (isl.shape === 'square_outpost' || isl.shape === 'rect_fortress') {
+      if (Math.abs(dx) <= rx + margin && Math.abs(dy) <= ry + margin) {
+        return isl;
+      }
+      continue;
+    }
+
+    if (isl.shape === 'semicircle') {
+      const flatX = rx * 0.62 + margin;
+      if (dx <= flatX && (dx * dx) / ((rx + margin) * (rx + margin)) + (dy * dy) / ((ry + margin) * (ry + margin)) <= 1) {
+        return isl;
+      }
+      continue;
+    }
+
+    if (isl.shape === 'jungle_bridge' && isl.subIsland) {
+      const mainHit =
+        (dx * dx) / ((rx + margin) * (rx + margin)) +
+        (dy * dy) / ((ry + margin) * (ry + margin)) <= 1;
+      if (mainHit) return isl;
+      const sx = isl.x + isl.subIsland.dx;
+      const sy = isl.y + isl.subIsland.dy;
+      if (Math.hypot(x - sx, y - sy) <= isl.subIsland.r + margin) return isl;
+      // Walkable wooden bridge deck between main island and east sub-island
+      const bLeft = isl.x + rx - 60 - margin;
+      const bRight = sx - isl.subIsland.r + 60 + margin;
+      const bTop = sy - 46 - margin;
+      const bBot = sy + 46 + margin;
+      if (x >= bLeft && x <= bRight && y >= bTop && y <= bBot) return isl;
+      continue;
+    }
+
+    const erx = rx + margin;
+    const ery = ry + margin;
+    if (erx > 0 && ery > 0 && (dx * dx) / (erx * erx) + (dy * dy) / (ery * ery) <= 1) {
       return isl;
     }
   }
@@ -219,14 +260,15 @@ export function advanceQuestProgress(
 }
 
 export function createNewSave(faction: Faction): PlayerSaveData {
-  const starter = ISLANDS[0];
+  const starterId = faction === 'marine' ? 'marine_starter' : 'starter';
+  const starter = ISLANDS.find((i) => i.id === starterId) ?? ISLANDS[0];
   return {
     version: 1,
     faction,
     level: 1,
     exp: 0,
     beli: 1000, // Enough for a Katana or Starter Gacha roll soon after first quest
-    bounty: faction === 'pirate' ? 0 : 0,
+    bounty: 0,
     statPoints: 0,
     stats: { melee: 1, defense: 1, sword: 1, gun: 1, fruit: 1 },
     equippedSlot: 1,
@@ -244,10 +286,10 @@ export function createNewSave(faction: Faction): PlayerSaveData {
     hasAirJump: false,
     auraOn: false,
     instinctOn: false,
-    respawnIslandId: 'starter',
+    respawnIslandId: starter.id,
     secretsSolved: false,
     x: starter.x,
-    y: starter.y - 120,
+    y: starter.y - Math.round(getIslandDimensions(starter).ry * 0.44),
     activeQuest: null,
     totalKills: 0,
     bossesDefeated: [],

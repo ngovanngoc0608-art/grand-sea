@@ -9,7 +9,6 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
-  ISLANDS,
   WORLD_SIZE,
   getFruitById,
   getGunById,
@@ -20,6 +19,7 @@ import {
 import { formatBeli, getMasteryForFruitOrMelee } from '../game/rules';
 import type { ActiveModal, HudSnapshot, SkillKey, WeaponSlot } from '../game/types';
 import { FruitArtwork } from './FruitArtwork';
+import { SeaMapShapes } from './SeaMapShapes';
 
 interface HUDProps {
   hud: HudSnapshot;
@@ -129,7 +129,7 @@ export function HUD({
         )}
       </div>
 
-      {/* Top-Right: Minimap (14 Islands + Player Dot + Bosses) + Utility Icon Buttons */}
+      {/* Top-Right: Minimap (17 Sea 1 Zones + Player Dot + Bosses) + Utility Icon Buttons */}
       <div className="absolute top-3 right-3 flex flex-col items-end gap-2 pointer-events-auto">
         <div className="flex items-center gap-1.5">
           <button
@@ -209,27 +209,17 @@ export function HUD({
           style={{ width: mmSize, height: mmSize }}
         >
           <svg viewBox={`0 0 ${WORLD_SIZE} ${WORLD_SIZE}`} className="w-full h-full">
-            {ISLANDS.map((isl) => (
-              <circle
-                key={isl.id}
-                cx={isl.x}
-                cy={isl.y}
-                r={isl.radius * 0.95}
-                fill={isl.groundColor}
-                stroke={isl.beachColor}
-                strokeWidth="70"
-              />
-            ))}
+            <SeaMapShapes currentIslandId={hud.currentIslandId} />
             {/* Boss markers */}
             {hud.bossPositions.filter((b) => b.alive).map((b) => (
-              <circle key={b.id} cx={b.x} cy={b.y} r="95" fill="#f59e0b" stroke="#0f172a" strokeWidth="45" />
+              <circle key={b.id} cx={b.x} cy={b.y} r="185" fill="#f59e0b" stroke="#0f172a" strokeWidth="85" />
             ))}
             {/* Wild fruit drop markers */}
             {hud.dropPositions.map((d, idx) => (
-              <rect key={idx} x={d.x - 80} y={d.y - 80} width="160" height="160" fill="#ec4899" stroke="#fff" strokeWidth="30" />
+              <rect key={idx} x={d.x - 150} y={d.y - 150} width="300" height="300" fill="#ec4899" stroke="#fff" strokeWidth="60" />
             ))}
             {/* Player small dot */}
-            <circle cx={hud.playerX} cy={hud.playerY} r="145" fill="#ef4444" stroke="#ffffff" strokeWidth="65" />
+            <circle cx={hud.playerX} cy={hud.playerY} r="280" fill="#ef4444" stroke="#ffffff" strokeWidth="120" />
           </svg>
           <span className="absolute bottom-1 right-1.5 text-[10px] font-extrabold text-white hud-outline">
             Bản đồ [N]

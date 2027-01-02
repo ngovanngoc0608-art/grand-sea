@@ -12,6 +12,7 @@ import {
   generateFruitStock,
   getBoatCost,
   getExpToNext,
+  getIslandDimensions,
   getWaterDamagePerSec,
   isBladeImmune,
   isLogiaImmune,
@@ -28,11 +29,67 @@ test('new player starts with NO devil fruit and default Combat melee', () => {
   assert.equal(save.equippedSlot, 1);
 });
 
-test('all 14 Sea 1 islands are defined inside world bounds', () => {
-  assert.equal(ISLANDS.length, 14);
+test('all 17 Sea 1 islands/zones are enlarged and well-spaced inside 12800x12800 world with zero overlap', () => {
+  assert.equal(WORLD_SIZE, 12800);
+  assert.equal(ISLANDS.length, 17);
   for (const isl of ISLANDS) {
-    assert.ok(isl.x - isl.radius > 0 && isl.x + isl.radius < WORLD_SIZE, `${isl.id} x bounds`);
-    assert.ok(isl.y - isl.radius > 0 && isl.y + isl.radius < WORLD_SIZE, `${isl.id} y bounds`);
+    const { rx, ry } = getIslandDimensions(isl);
+    assert.ok(isl.x - rx > 0 && isl.x + rx < WORLD_SIZE, `${isl.id} x bounds`);
+    assert.ok(isl.y - ry > 0 && isl.y + ry < WORLD_SIZE, `${isl.id} y bounds`);
+    if (isl.subIsland) {
+      const sx = isl.x + isl.subIsland.dx;
+      const sy = isl.y + isl.subIsland.dy;
+      assert.ok(sx + isl.subIsland.r < WORLD_SIZE && sy + isl.subIsland.r < WORLD_SIZE, `${isl.id} subIsland bounds`);
+    }
+  }
+  // Ensure every pair of distinct islands has open ocean gap (no overlap!)
+  for (let i = 0; i < ISLANDS.length; i++) {
+    for (let j = i + 1; j < ISLANDS.length; j++) {
+      const a = ISLANDS[i];
+      const b = ISLANDS[j];
+      const da = getIslandDimensions(a);
+      const db = getIslandDimensions(b);
+      const dx = Math.abs(a.x - b.x);
+      const dy = Math.abs(a.y - b.y);
+      const separated = dx > da.rx + db.rx + 80 || dy > da.ry + db.ry + 80;
+      assert.ok(separated, `${a.id} and ${b.id} are too close (${dx}, ${dy})`);
+    }
+  }
+  const middle = ISLANDS.find((i) => i.id === 'middle_town')!;
+  assert.equal(middle.x, WORLD_SIZE / 2);
+  assert.equal(middle.y, WORLD_SIZE / 2);
+
+  const mobIsland = ISLANDS.find((i) => i.id === 'mob_island')!;
+  assert.equal(mobIsland.radius, 280);
+  assert.ok(ISLANDS.every((i) => i.radius >= mobIsland.radius), 'mob_island should be smallest');
+});
+
+test('custom island shapes, Jungle wooden bridge, Sky tiers, and faction spawns work properly', () => {
+  assert.equal(createNewSave('pirate').respawnIslandId, 'starter');
+  assert.equal(createNewSave('marine').respawnIslandId, 'marine_starter');
+
+  const jungle = ISLANDS.find((i) => i.id === 'jungle')!;
+  const jDim = getIslandDimensions(jungle);
+  const bridgeX = jungle.x + jDim.rx + 25;
+  const bridgeY = jungle.y + (jungle.subIsland?.dy ?? 0);
+  assert.equal(findIslandAtPoint(bridgeX, bridgeY)?.id, 'jungle', 'Jungle bridge must be walkable');
+  assert.equal(
+    findIslandAtPoint(jungle.x + jungle.subIsland!.dx, jungle.y + jungle.subIsland!.dy)?.id,
+    'jungle',
+    'Jungle east sub-island must belong to jungle',
+  );
+
+  const prison = ISLANDS.find((i) => i.id === 'prison')!;
+  const pDim = getIslandDimensions(prison);
+  assert.equal(
+    findIslandAtPoint(prison.x + pDim.rx - 20, prison.y + pDim.ry - 20)?.id,
+    'prison',
+    'Prison rectangular corners must be walkable land',
+  );
+
+  for (const skyId of ['lower_sky', 'mid_sky', 'upper_sky']) {
+    const sky = ISLANDS.find((i) => i.id === skyId)!;
+    assert.equal(findIslandAtPoint(sky.x, sky.y)?.id, skyId);
   }
 });
 
@@ -214,12 +271,15 @@ test('all 17 Update 30 Sea 1 bosses exist with expected levels and signature ski
   assert.equal(greybeard?.isRaidBoss, true);
 });
 
-test('Starter Island, Haki chances, and all quests reference valid Update 30 enemies', () => {
-  const starterMobs = ENEMY_TYPES.filter((e) => e.islandId === 'starter');
-  const bandit = starterMobs.find((e) => e.id === 'bandit');
-  const trainee = starterMobs.find((e) => e.id === 'trainee');
+test('Starter islands, Mob Island, Haki chances, and all quests reference valid Update 30 enemies', () => {
+  const bandit = ENEMY_TYPES.find((e) => e.id === 'bandit');
+  const trainee = ENEMY_TYPES.find((e) => e.id === 'trainee');
+  const mobBoss = ENEMY_TYPES.find((e) => e.id === 'mob_boss');
+  assert.equal(bandit?.islandId, 'starter');
   assert.equal(bandit?.level, 5);
+  assert.equal(trainee?.islandId, 'marine_starter');
   assert.equal(trainee?.level, 5);
+  assert.equal(mobBoss?.islandId, 'mob_island');
 
   const milSoldier = ENEMY_TYPES.find((e) => e.id === 'military_soldier');
   const milSpy = ENEMY_TYPES.find((e) => e.id === 'military_spy');
@@ -227,7 +287,9 @@ test('Starter Island, Haki chances, and all quests reference valid Update 30 ene
   assert.equal(milSpy?.hakiChance, 1);
 
   const validEnemyIds = new Set(ENEMY_TYPES.map((e) => e.id));
+  const validIslandIds = new Set(ISLANDS.map((i) => i.id));
   for (const q of QUESTS) {
     assert.ok(validEnemyIds.has(q.enemyTypeId), `quest ${q.id} references unknown enemy ${q.enemyTypeId}`);
+    assert.ok(validIslandIds.has(q.islandId), `quest ${q.id} references unknown island ${q.islandId}`);
   }
 });
