@@ -8,10 +8,18 @@ import {
   computeMaxEnergy,
   computeMaxHp,
   createNewSave,
+  doesAuraBuffAttack,
   findIslandAtPoint,
   generateFruitStock,
+  getAuraDamageMult,
+  getAuraDamageReduction,
+  getAuraStage,
   getBoatCost,
   getExpToNext,
+  getInstinctDodgeCost,
+  getInstinctLevel,
+  getInstinctMaxDodges,
+  getInstinctVisionRadius,
   getIslandDimensions,
   getWaterDamagePerSec,
   isBladeImmune,
@@ -292,4 +300,58 @@ test('Starter islands, Mob Island, Haki chances, and all quests reference valid 
     assert.ok(validEnemyIds.has(q.enemyTypeId), `quest ${q.id} references unknown enemy ${q.enemyTypeId}`);
     assert.ok(validIslandIds.has(q.islandId), `quest ${q.id} references unknown island ${q.islandId}`);
   }
+});
+
+test('Aura Stage 0-5 scales DR, gates fruit buffs except Dough, and supports hold-to-charge', () => {
+  assert.equal(getAuraStage(0), 0);
+  assert.equal(getAuraStage(12), 1);
+  assert.equal(getAuraStage(35), 2);
+  assert.equal(getAuraStage(75), 3);
+  assert.equal(getAuraStage(130), 4);
+  assert.equal(getAuraStage(210), 5);
+
+  assert.equal(getAuraDamageMult(0), 1.1);
+  assert.equal(getAuraDamageMult(1), 1.2);
+  assert.equal(getAuraDamageReduction(0), 0);
+  assert.equal(getAuraDamageReduction(2), 0.1);
+  assert.equal(getAuraDamageReduction(5), 0.3);
+
+  assert.equal(doesAuraBuffAttack(1, null), true);
+  assert.equal(doesAuraBuffAttack(2, null), true);
+  assert.equal(doesAuraBuffAttack(3, null), true);
+  assert.equal(doesAuraBuffAttack(4, 'dough'), true);
+  assert.equal(doesAuraBuffAttack(4, 'flame'), false);
+  assert.equal(doesAuraBuffAttack(4, 'ice'), false);
+  assert.equal(doesAuraBuffAttack(4, 'light'), false);
+
+  const stats = { melee: 10, defense: 5, sword: 10, gun: 10, fruit: 10 };
+  const flameNoAura = computeAttackDamage({ slot: 4, stats, meleeId: 'combat', swordId: null, gunId: null, fruitId: 'flame', auraOn: false, auraStage: 5 });
+  const flameWithAura = computeAttackDamage({ slot: 4, stats, meleeId: 'combat', swordId: null, gunId: null, fruitId: 'flame', auraOn: true, auraStage: 5 });
+  assert.equal(flameWithAura, flameNoAura, 'Flame fruit should not be buffed by Aura');
+
+  const doughNoAura = computeAttackDamage({ slot: 4, stats, meleeId: 'combat', swordId: null, gunId: null, fruitId: 'dough', auraOn: false, auraStage: 5 });
+  const doughWithAura = computeAttackDamage({ slot: 4, stats, meleeId: 'combat', swordId: null, gunId: null, fruitId: 'dough', auraOn: true, auraStage: 5 });
+  assert.equal(doughWithAura, Math.round(doughNoAura * 1.2), 'Dough fruit should be buffed by Aura');
+
+  const swordBase = computeAttackDamage({ slot: 2, stats, meleeId: 'combat', swordId: 'katana', gunId: null, fruitId: null, auraOn: false, chargeRatio: 0 });
+  const swordCharged = computeAttackDamage({ slot: 2, stats, meleeId: 'combat', swordId: 'katana', gunId: null, fruitId: null, auraOn: false, chargeRatio: 1 });
+  assert.equal(swordCharged, Math.round(swordBase * 1.35), 'Full hold-to-charge should grant +35% damage');
+});
+
+test('Instinct Lv.1-7 scales max dodges, dodge costs, and vision radius cleanly', () => {
+  assert.equal(getInstinctLevel(0), 1);
+  assert.equal(getInstinctLevel(10), 2);
+  assert.equal(getInstinctLevel(200), 6);
+  assert.equal(getInstinctLevel(2824), 7);
+
+  assert.equal(getInstinctMaxDodges(1), 2);
+  assert.equal(getInstinctMaxDodges(7), 8);
+  assert.equal(getInstinctMaxDodges(99), 8);
+
+  assert.equal(getInstinctDodgeCost(false), 0.5);
+  assert.equal(getInstinctDodgeCost(true), 1);
+
+  assert.equal(getInstinctVisionRadius(0), 620);
+  assert.equal(getInstinctVisionRadius(5000), 1300);
+  assert.equal(getInstinctVisionRadius(9999), 1300);
 });

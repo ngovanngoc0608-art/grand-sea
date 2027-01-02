@@ -1,0 +1,52 @@
+{
+  "entities": {
+    "PlayerSaveDoc": {
+      "title": "PlayerSaveDoc",
+      "description": "Private cloud save record owned by a single authenticated player. Contains zero email or password fields.",
+      "type": "object",
+      "required": ["ownerId", "displayName", "usernameKey", "save", "createdAt", "updatedAt"],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the save owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Publicly shown character/account name."
+        },
+        "usernameKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_.@\\-]+$",
+          "description": "Normalized lowercase username identifier (no password stored)."
+        },
+        "save": {
+          "type": "object",
+          "description": "Structured native map of PlayerSaveData (faction, level, stats, fruits, Haki, quests, world position)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud save was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest cloud save write."
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/playerSaves/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerSaveDoc" },
+      "description": "Per-user private game save document strictly accessible only by its authenticated owner (get, create, update, delete). Listing is disabled."
+    }
+  }
+}

@@ -8,6 +8,8 @@ export type FruitType = 'elemental' | 'natural' | 'beast';
 
 export type SkillKey = 'Z' | 'X' | 'C' | 'V' | 'F';
 
+export type AuraSkinId = 'obsidian' | 'pure_red' | 'winter_sky' | 'snow_white' | 'azure';
+
 export type WeaponSlot = 1 | 2 | 3 | 4; // 1: Melee, 2: Sword, 3: Gun, 4: Blox Fruit
 
 export type IslandBiome =
@@ -369,7 +371,10 @@ export interface PlayerSaveData {
   hasInstinct: boolean;
   hasAirJump: boolean;
   auraOn: boolean;
+  auraXp: number;
+  auraSkin: AuraSkinId;
   instinctOn: boolean;
+  instinctXp: number;
   respawnIslandId: string;
   secretsSolved: boolean;
   x: number;
@@ -431,8 +436,17 @@ export interface HudSnapshot {
   hasInstinct: boolean;
   hasAirJump: boolean;
   auraOn: boolean;
+  auraStage: number;
+  auraXp: number;
+  auraSkin: AuraSkinId;
+  auraDmgReduction: number;
   instinctOn: boolean;
+  instinctLevel: number;
+  instinctXp: number;
   instinctDodgesLeft: number;
+  instinctMaxDodges: number;
+  instinctBrokenSec: number;
+  chargingSkill: { key: SkillKey; ratio: number; label: string; color: string } | null;
   inBoat: boolean;
   inWater: boolean;
   isFlying: boolean;

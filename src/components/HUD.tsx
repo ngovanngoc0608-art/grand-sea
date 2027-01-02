@@ -5,6 +5,7 @@ import {
   Map as MapIcon,
   Pause,
   Save,
+  User,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -16,7 +17,7 @@ import {
   getQuestById,
   getSwordById,
 } from '../game/data';
-import { formatBeli, getMasteryForFruitOrMelee } from '../game/rules';
+import { formatBeli, getAuraSkinMeta, getMasteryForFruitOrMelee } from '../game/rules';
 import type { ActiveModal, HudSnapshot, SkillKey, WeaponSlot } from '../game/types';
 import { FruitArtwork } from './FruitArtwork';
 import { SeaMapShapes } from './SeaMapShapes';
@@ -24,27 +25,37 @@ import { SeaMapShapes } from './SeaMapShapes';
 interface HUDProps {
   hud: HudSnapshot;
   onSelectSlot: (slot: WeaponSlot) => void;
-  onTriggerSkill: (key: SkillKey) => void;
+  onSkillDown: (key: SkillKey) => void;
+  onSkillUp: (key: SkillKey) => void;
+  onSkillCancel: () => void;
   onToggleBoat: () => void;
   onToggleAura: () => void;
+  onToggleInstinct: () => void;
   onInteract: () => void;
   onOpenModal: (modal: ActiveModal) => void;
   onSave: () => void;
   onToggleMute: () => void;
   onPause: () => void;
+  userName: string | null;
+  onOpenAuth: (mode: 'login' | 'register') => void;
 }
 
 export function HUD({
   hud,
   onSelectSlot,
-  onTriggerSkill,
+  onSkillDown,
+  onSkillUp,
+  onSkillCancel,
   onToggleBoat,
   onToggleAura,
+  onToggleInstinct,
   onInteract,
   onOpenModal,
   onSave,
   onToggleMute,
   onPause,
+  userName,
+  onOpenAuth,
 }: HUDProps) {
   const fruit = getFruitById(hud.fruitId);
   const melee = getMeleeById(hud.meleeId);
@@ -77,6 +88,7 @@ export function HUD({
     hud.equippedSlot === 2 && sword ? sword.id :
     melee.id;
   const currentMastery = Math.floor(getMasteryForFruitOrMelee(hud.mastery, currentMasteryKey));
+  const auraSkinMeta = getAuraSkinMeta(hud.auraSkin);
 
   const mmSize = 152;
 
@@ -166,6 +178,23 @@ export function HUD({
             className="w-9 h-9 rounded-lg bg-slate-900/85 hover:bg-slate-800 text-emerald-300 border-2 border-slate-600 flex items-center justify-center cursor-pointer"
           >
             <Backpack className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            title={userName ? `Tài khoản: ${userName}` : 'Đăng nhập / Đăng kí lưu đám mây'}
+            aria-label={userName ? `Mở tài khoản ${userName}` : 'Đăng nhập hoặc đăng kí'}
+            onClick={(e) => { e.currentTarget.blur(); onOpenAuth('login'); }}
+            className={`relative w-9 h-9 rounded-lg border-2 flex items-center justify-center cursor-pointer ${
+              userName
+                ? 'bg-emerald-700 hover:bg-emerald-600 text-white border-emerald-300'
+                : 'bg-slate-900/85 hover:bg-slate-800 text-amber-300 border-slate-600'
+            }`}
+          >
+            <User className="w-4 h-4" />
+            {userName && (
+              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-300 border border-slate-950" />
+            )}
           </button>
           <button
             type="button"
@@ -292,7 +321,7 @@ export function HUD({
 
       {/* Contextual Interact Prompt (Center Bottom above hotbar & skill bar) */}
       {(hud.nearbyNpc || hud.nearbyFruitDrop || hud.nearbyChest) && (
-        <div className="absolute bottom-32 left-1/2 -translate-x-1/2 pointer-events-auto">
+        <div className="absolute bottom-[136px] left-1/2 -translate-x-1/2 pointer-events-auto">
           <button
             type="button"
             onClick={onInteract}
@@ -307,8 +336,31 @@ export function HUD({
         </div>
       )}
 
-      {/* Center-Bottom: Skill Slots (Z, X, C, V, F) + Weapon Hotbar (1–4) */}
+      {/* Center-Bottom: Hold-to-Charge Bar + Skill Slots (Z, X, C, V, F) + Weapon Hotbar (1–4) */}
       <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-auto">
+        {/* Hold-to-charge power gauge */}
+        {hud.chargingSkill && (
+          <div className="w-[240px] bg-slate-900/92 border-2 border-slate-950 rounded-lg px-2.5 py-1.5 shadow-lg">
+            <div className="flex items-center justify-between text-[10px] font-extrabold text-white mb-1">
+              <span className="truncate">
+                [{hud.chargingSkill.key}] {hud.chargingSkill.label}
+              </span>
+              <span className="font-mono-num ml-2" style={{ color: hud.chargingSkill.color }}>
+                {Math.round(hud.chargingSkill.ratio * 100)}%
+              </span>
+            </div>
+            <div className="h-2 bg-slate-800 rounded-full overflow-hidden border border-slate-950">
+              <div
+                className="h-full transition-all duration-75"
+                style={{
+                  width: `${Math.round(hud.chargingSkill.ratio * 100)}%`,
+                  backgroundColor: hud.chargingSkill.color,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Skill bar for equipped weapon/fruit */}
         {activeSkills.length > 0 && (
           <div className="flex items-center gap-1.5">
@@ -316,17 +368,31 @@ export function HUD({
               const locked = currentMastery < sk.masteryReq;
               const cd = hud.cooldowns[sk.key] ?? 0;
               const cdMax = Math.max(0.1, hud.cooldownMax[sk.key] ?? 1);
+              const isChargingThis = hud.chargingSkill?.key === sk.key;
               return (
                 <button
                   key={sk.key}
                   type="button"
                   tabIndex={-1}
-                  title={`${sk.name} (Mastery ${sk.masteryReq})`}
-                  onClick={(e) => { e.currentTarget.blur(); onTriggerSkill(sk.key); }}
-                  className={`relative w-[68px] h-11 rounded-lg border-2 px-1 flex flex-col items-center justify-center overflow-hidden cursor-pointer ${
+                  title={`Giữ [${sk.key}] để tụ lực — ${sk.name} (Mastery ${sk.masteryReq})`}
+                  onPointerDown={(e) => {
+                    e.currentTarget.blur();
+                    if (e.button === 0 || e.pointerType !== 'mouse') {
+                      onSkillDown(sk.key);
+                    }
+                  }}
+                  onPointerUp={() => onSkillUp(sk.key)}
+                  onPointerLeave={() => {
+                    if (isChargingThis) onSkillUp(sk.key);
+                  }}
+                  onPointerCancel={() => onSkillCancel()}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className={`relative w-[68px] h-11 rounded-lg border-2 px-1 flex flex-col items-center justify-center overflow-hidden cursor-pointer touch-none ${
                     locked
                       ? 'bg-slate-900/80 border-slate-700 text-slate-400'
-                      : 'bg-slate-900/90 border-slate-950 hover:border-amber-300 text-white'
+                      : isChargingThis
+                        ? 'bg-slate-950 border-amber-300 text-white scale-105'
+                        : 'bg-slate-900/90 border-slate-950 hover:border-amber-300 text-white'
                   }`}
                 >
                   {cd > 0 && (
@@ -405,13 +471,49 @@ export function HUD({
           <button
             type="button"
             tabIndex={-1}
-            title="Haki Vũ Trang (J)"
+            title={`Haki Vũ Trang / Aura (J)${hud.hasAura ? ` — Stage ${hud.auraStage}, giảm ${Math.round(hud.auraDmgReduction * 100)}% sát thương` : ''}`}
             onClick={(e) => { e.currentTarget.blur(); onToggleAura(); }}
-            className={`px-2 h-11 rounded-lg border-2 text-[10px] font-extrabold cursor-pointer whitespace-nowrap ${
-              hud.auraOn ? 'bg-slate-950 text-white border-amber-300' : 'bg-slate-800 text-slate-300 border-slate-700'
+            className={`px-2 h-11 rounded-lg border-2 flex flex-col items-center justify-center cursor-pointer whitespace-nowrap min-w-[66px] ${
+              hud.auraOn ? 'bg-slate-950 text-white border-amber-300' : 'bg-slate-800 text-slate-200 border-slate-700'
             }`}
           >
-            [J] Haki
+            <span className="flex items-center gap-1 text-[10px] font-extrabold leading-none">
+              <span
+                className="w-2 h-2 rounded-full border border-white/70 shrink-0"
+                style={{ backgroundColor: auraSkinMeta.color }}
+              />
+              [J] Haki
+            </span>
+            <span className="text-[9px] font-bold leading-tight mt-0.5 text-amber-300">
+              {hud.hasAura ? `S.${hud.auraStage}${hud.auraOn ? ' BẬT' : ''}` : 'Chưa học'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            title={`Haki Quan Sát / Instinct (K)${hud.hasInstinct ? ` — Lv.${hud.instinctLevel}, né ${hud.instinctDodgesLeft}/${hud.instinctMaxDodges}` : ''}`}
+            onClick={(e) => { e.currentTarget.blur(); onToggleInstinct(); }}
+            className={`px-2 h-11 rounded-lg border-2 flex flex-col items-center justify-center cursor-pointer whitespace-nowrap min-w-[74px] ${
+              hud.instinctBrokenSec > 0
+                ? 'bg-orange-950 text-orange-200 border-orange-400'
+                : hud.instinctOn
+                  ? 'bg-sky-950 text-white border-sky-300'
+                  : 'bg-slate-800 text-slate-200 border-slate-700'
+            }`}
+          >
+            <span className="text-[10px] font-extrabold leading-none">[K] Quan Sát</span>
+            <span
+              className={`text-[9px] font-bold font-mono-num leading-tight mt-0.5 ${
+                hud.instinctBrokenSec > 0 ? 'text-orange-300' : hud.instinctOn ? 'text-sky-300' : 'text-slate-300'
+              }`}
+            >
+              {hud.instinctBrokenSec > 0
+                ? `VỠ ${hud.instinctBrokenSec}s`
+                : hud.hasInstinct
+                  ? `${hud.instinctDodgesLeft}/${hud.instinctMaxDodges}`
+                  : 'Chưa học'}
+            </span>
           </button>
 
           <button

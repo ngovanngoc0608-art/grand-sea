@@ -13,8 +13,8 @@ import {
   getIslandById,
   getMeleeById,
 } from '../game/data';
-import { formatBeli, getGachaCost } from '../game/rules';
-import type { ActiveModal, FruitDef, HudSnapshot, MeleeDef, PlayerSaveData } from '../game/types';
+import { AURA_SKINS, formatBeli, getAuraSkinMeta, getGachaCost } from '../game/rules';
+import type { ActiveModal, AuraSkinId, FruitDef, HudSnapshot, MeleeDef, PlayerSaveData } from '../game/types';
 import { FruitArtwork } from './FruitArtwork';
 import { SeaMapShapes } from './SeaMapShapes';
 
@@ -35,6 +35,7 @@ interface ModalsProps {
   onBuyMelee: (meleeId: MeleeDef['id']) => void;
   onUnlockAdvancedCombat: () => void;
   onBuyHaki: (kind: 'airJump' | 'aura' | 'instinct') => void;
+  onSetAuraSkin: (skin: AuraSkinId) => void;
   onSetRespawn: (islandId: string) => void;
   onWarpIsland: (islandId: string) => void;
 }
@@ -148,6 +149,61 @@ export function Modals(props: ModalsProps) {
             >
               Đặt lại điểm
             </button>
+          </div>
+
+          <div className="pt-3 mt-1 border-t-2 border-slate-200 space-y-2.5">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">Haki & Ngoại Trang Aura</div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-300">
+                <div className="font-extrabold text-slate-900">Aura (Haki Vũ Trang)</div>
+                <div className="font-mono-num text-[11px] font-bold text-slate-700 mt-0.5">
+                  {hud.hasAura ? `Stage ${hud.auraStage}/5 · ${hud.auraXp} XP` : 'Chưa mở khóa'}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Giảm sát thương: {hud.hasAura ? `-${Math.round(hud.auraDmgReduction * 100)}%` : '0%'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-300">
+                <div className="font-extrabold text-slate-900">Instinct (Quan Sát)</div>
+                <div className="font-mono-num text-[11px] font-bold text-indigo-700 mt-0.5">
+                  {hud.hasInstinct ? `Lv.${hud.instinctLevel}/7 · ${hud.instinctXp} XP` : 'Chưa mở khóa'}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {hud.instinctBrokenSec > 0
+                    ? `Vỡ Haki: ${hud.instinctBrokenSec}s`
+                    : `Né: ${hud.instinctDodgesLeft}/${hud.instinctMaxDodges} lượt`}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 mb-1.5">
+                <span>Màu Aura (thẩm mỹ)</span>
+                <span className="text-slate-900">{getAuraSkinMeta(hud.auraSkin).label}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {AURA_SKINS.map((skin) => {
+                  const selected = hud.auraSkin === skin.id;
+                  return (
+                    <button
+                      key={skin.id}
+                      type="button"
+                      title={skin.label}
+                      onClick={() => props.onSetAuraSkin(skin.id)}
+                      className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border-2 text-[11px] font-bold cursor-pointer ${
+                        selected ? 'border-slate-950 bg-amber-100 text-slate-950' : 'border-slate-300 bg-white text-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-slate-900"
+                        style={{ backgroundColor: skin.color, boxShadow: `inset 0 0 0 1px ${skin.rim}` }}
+                      />
+                      <span>{skin.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
       </ModalShell>
@@ -573,8 +629,20 @@ export function Modals(props: ModalsProps) {
   if (modal.type === 'haki_teacher') {
     const items: { key: 'airJump' | 'aura' | 'instinct'; name: string; desc: string; owned: boolean; cost: number }[] = [
       { key: 'airJump', name: 'Air Jump (Nhảy trên không)', desc: 'Nhấn Space nhiều lần để bay nhảy giữa không trung', owned: hud.hasAirJump, cost: HAKI_COSTS.airJump },
-      { key: 'aura', name: 'Aura (Haki Vũ Trang - Phím J)', desc: 'Làm đen tay/kiếm, +20% sát thương & đánh trúng hệ Logia', owned: hud.hasAura, cost: HAKI_COSTS.aura },
-      { key: 'instinct', name: 'Instinct (Haki Quan Sát - Phím E)', desc: 'Tự động né đòn tối đa 4 lần liên tiếp khi bật', owned: hud.hasInstinct, cost: HAKI_COSTS.instinct },
+      {
+        key: 'aura',
+        name: 'Aura (Haki Vũ Trang - Phím J)',
+        desc: 'Stage 0–5 (tới Full Body -30% sát thương nhận). Buff Võ, Kiếm, Súng & trái Dough; xuyên Logia.',
+        owned: hud.hasAura,
+        cost: HAKI_COSTS.aura,
+      },
+      {
+        key: 'instinct',
+        name: 'Instinct (Haki Quan Sát - Phím K / E)',
+        desc: 'Lv.1–7 (2–8 lượt né). Quái thường tốn 0.5, Boss tốn 1.0, hồi 1 lượt/30s. Bị đánh khi giữ chiêu sẽ Vỡ Haki.',
+        owned: hud.hasInstinct,
+        cost: HAKI_COSTS.instinct,
+      },
     ];
     return (
       <ModalShell title="Ability Teacher — Kỹ Năng Haki" subtitle={`Beli hiện có: $${formatBeli(hud.beli)}`} onClose={onClose} maxWidth="max-w-lg">
@@ -595,6 +663,33 @@ export function Modals(props: ModalsProps) {
               </button>
             </div>
           ))}
+
+          {hud.hasAura && (
+            <div className="p-3 rounded-xl border-2 border-slate-300 bg-slate-100 space-y-2">
+              <div className="flex items-center justify-between text-xs font-extrabold text-slate-800">
+                <span>Tiến độ Aura: Stage {hud.auraStage}/5 ({hud.auraXp} XP)</span>
+                <span className="text-emerald-700">Giảm {Math.round(hud.auraDmgReduction * 100)}% ST</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {AURA_SKINS.map((skin) => (
+                  <button
+                    key={skin.id}
+                    type="button"
+                    onClick={() => props.onSetAuraSkin(skin.id)}
+                    className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      hud.auraSkin === skin.id ? 'border-slate-950 bg-amber-100 text-slate-950' : 'border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-slate-900"
+                      style={{ backgroundColor: skin.color, boxShadow: `inset 0 0 0 1px ${skin.rim}` }}
+                    />
+                    {skin.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </ModalShell>
     );

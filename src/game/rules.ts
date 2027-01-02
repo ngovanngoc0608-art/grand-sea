@@ -1,6 +1,7 @@
 import { FRUITS, ISLANDS, getFruitById, getGunById, getMeleeById, getSwordById } from './data';
 import type {
   ActiveQuest,
+  AuraSkinId,
   Faction,
   FruitDef,
   FruitStockState,
@@ -9,6 +10,67 @@ import type {
   PlayerStats,
   WeaponSlot,
 } from './types';
+
+export const AURA_SKINS: { id: AuraSkinId; label: string; color: string; rim: string }[] = [
+  { id: 'obsidian', label: 'Đen Cổ Điển', color: '#18181b', rim: '#f8fafc' },
+  { id: 'pure_red', label: 'Đỏ Thuần', color: '#b91c1c', rim: '#fca5a5' },
+  { id: 'winter_sky', label: 'Hồng Bầu Trời', color: '#db2777', rim: '#fbcfe8' },
+  { id: 'snow_white', label: 'Trắng Tuyết', color: '#e2e8f0', rim: '#38bdf8' },
+  { id: 'azure', label: 'Xanh Lam', color: '#0369a1', rim: '#bae6fd' },
+];
+
+export const AURA_STAGE_THRESHOLDS = [0, 12, 35, 75, 130, 210] as const;
+export const AURA_DR_BY_STAGE = [0, 0, 0.1, 0.16, 0.23, 0.3] as const;
+export const INSTINCT_LEVEL_THRESHOLDS = [0, 10, 28, 60, 110, 200, 2824] as const;
+export const INSTINCT_MAX_VISION_XP = 5000;
+export const INSTINCT_REGEN_SEC = 30;
+
+export function getAuraSkinMeta(skin: AuraSkinId) {
+  return AURA_SKINS.find((s) => s.id === skin) ?? AURA_SKINS[0];
+}
+
+export function getAuraStage(auraXp: number): number {
+  let stage = 0;
+  for (let i = 1; i < AURA_STAGE_THRESHOLDS.length; i++) {
+    if (auraXp >= AURA_STAGE_THRESHOLDS[i]) stage = i;
+  }
+  return stage;
+}
+
+export function getAuraDamageMult(stage: number): number {
+  return stage >= 1 ? 1.2 : 1.1;
+}
+
+export function getAuraDamageReduction(stage: number): number {
+  const clamped = Math.max(0, Math.min(5, Math.floor(stage)));
+  return AURA_DR_BY_STAGE[clamped];
+}
+
+export function doesAuraBuffAttack(slot: WeaponSlot, fruitId: string | null): boolean {
+  // Aura buffs Melee, Sword, Gun, and Dough fruit — NOT other Blox Fruits
+  return slot === 1 || slot === 2 || slot === 3 || (slot === 4 && fruitId === 'dough');
+}
+
+export function getInstinctLevel(instinctXp: number): number {
+  let lv = 1;
+  for (let i = 1; i < INSTINCT_LEVEL_THRESHOLDS.length; i++) {
+    if (instinctXp >= INSTINCT_LEVEL_THRESHOLDS[i]) lv = i + 1;
+  }
+  return lv;
+}
+
+export function getInstinctMaxDodges(level: number): number {
+  return Math.max(2, Math.min(8, Math.floor(level) + 1));
+}
+
+export function getInstinctDodgeCost(enemyIsBoss: boolean): number {
+  return enemyIsBoss ? 1 : 0.5;
+}
+
+export function getInstinctVisionRadius(instinctXp: number): number {
+  const t = Math.max(0, Math.min(1, instinctXp / INSTINCT_MAX_VISION_XP));
+  return Math.round(620 + t * 680);
+}
 
 export const SAVE_STORAGE_KEY = 'grand_sea_blox_fruits_save_v1';
 export const STOCK_STORAGE_KEY = 'grand_sea_blox_fruits_stock_v1';
@@ -34,10 +96,24 @@ export function computeAttackDamage(params: {
   gunId: string | null;
   fruitId: string | null;
   auraOn: boolean;
+  auraStage?: number;
+  chargeRatio?: number;
   skillMult?: number;
   transformed?: boolean;
 }): number {
-  const { slot, stats, meleeId, swordId, gunId, fruitId, auraOn, skillMult = 1, transformed = false } = params;
+  const {
+    slot,
+    stats,
+    meleeId,
+    swordId,
+    gunId,
+    fruitId,
+    auraOn,
+    auraStage = 1,
+    chargeRatio = 0,
+    skillMult = 1,
+    transformed = false,
+  } = params;
   let base = 10;
   let statBonus = 0;
 
@@ -68,8 +144,9 @@ export function computeAttackDamage(params: {
   }
 
   let dmg = (base + statBonus) * skillMult;
+  if (chargeRatio > 0) dmg *= 1 + Math.min(1, chargeRatio) * 0.35; // Hold-to-charge bonus up to +35%
   if (transformed) dmg *= 1.3;
-  if (auraOn) dmg *= 1.2; // +20% Haki Vũ Trang
+  if (auraOn && doesAuraBuffAttack(slot, fruitId)) dmg *= getAuraDamageMult(auraStage);
   return Math.max(1, Math.round(dmg));
 }
 
@@ -285,7 +362,10 @@ export function createNewSave(faction: Faction): PlayerSaveData {
     hasInstinct: false,
     hasAirJump: false,
     auraOn: false,
+    auraXp: 0,
+    auraSkin: 'obsidian',
     instinctOn: false,
+    instinctXp: 0,
     respawnIslandId: starter.id,
     secretsSolved: false,
     x: starter.x,
@@ -311,6 +391,9 @@ export function parseSaveData(raw: string | null): PlayerSaveData | null {
       unlockedGuns: Array.isArray(parsed.unlockedGuns) ? parsed.unlockedGuns : [],
       storedFruits: Array.isArray(parsed.storedFruits) ? parsed.storedFruits : [],
       mastery: parsed.mastery && typeof parsed.mastery === 'object' ? parsed.mastery : { combat: 1 },
+      auraXp: typeof parsed.auraXp === 'number' ? parsed.auraXp : 0,
+      auraSkin: parsed.auraSkin && AURA_SKINS.some((s) => s.id === parsed.auraSkin) ? parsed.auraSkin : 'obsidian',
+      instinctXp: typeof parsed.instinctXp === 'number' ? parsed.instinctXp : 0,
       bossesDefeated: Array.isArray(parsed.bossesDefeated) ? parsed.bossesDefeated : [],
     };
   } catch {

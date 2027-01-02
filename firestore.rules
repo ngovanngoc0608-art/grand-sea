@@ -1,0 +1,160 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidOptionalId(val) {
+      return val == null || (val is string && val.size() >= 1 && val.size() <= 64 && val.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    function isValidBoundedIdList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 64));
+    }
+
+    function isValidStatsMap(stats) {
+      return stats is map
+        && stats.keys().hasAll(['melee', 'defense', 'sword', 'gun', 'fruit'])
+        && stats.keys().hasOnly(['melee', 'defense', 'sword', 'gun', 'fruit'])
+        && stats.melee is number && stats.melee >= 1 && stats.melee <= 2600
+        && stats.defense is number && stats.defense >= 1 && stats.defense <= 2600
+        && stats.sword is number && stats.sword >= 1 && stats.sword <= 2600
+        && stats.gun is number && stats.gun >= 1 && stats.gun <= 2600
+        && stats.fruit is number && stats.fruit >= 1 && stats.fruit <= 2600;
+    }
+
+    function isValidActiveQuest(q) {
+      return q == null || (
+        q is map
+        && q.keys().hasAll(['questId', 'progress', 'requiredCount'])
+        && q.keys().hasOnly(['questId', 'progress', 'requiredCount'])
+        && q.questId is string && q.questId.size() >= 1 && q.questId.size() <= 64
+        && q.progress is number && q.progress >= 0 && q.progress <= 1000
+        && q.requiredCount is number && q.requiredCount >= 1 && q.requiredCount <= 1000
+      );
+    }
+
+    function isValidSaveMap(save) {
+      return save is map
+        && save.keys().hasAll([
+          'version', 'faction', 'level', 'exp', 'beli', 'bounty', 'statPoints',
+          'stats', 'equippedSlot', 'meleeId', 'unlockedMelees',
+          'swordId', 'unlockedSwords', 'gunId', 'unlockedGuns',
+          'fruitId', 'storedFruits', 'mastery',
+          'hasAura', 'hasInstinct', 'hasAirJump',
+          'auraOn', 'auraXp', 'auraSkin',
+          'instinctOn', 'instinctXp',
+          'respawnIslandId', 'secretsSolved', 'x', 'y',
+          'activeQuest', 'totalKills', 'bossesDefeated'
+        ])
+        && save.keys().hasOnly([
+          'version', 'faction', 'level', 'exp', 'beli', 'bounty', 'statPoints',
+          'stats', 'equippedSlot', 'meleeId', 'unlockedMelees',
+          'swordId', 'unlockedSwords', 'gunId', 'unlockedGuns',
+          'fruitId', 'storedFruits', 'mastery',
+          'hasAura', 'hasInstinct', 'hasAirJump',
+          'auraOn', 'auraXp', 'auraSkin',
+          'instinctOn', 'instinctXp',
+          'respawnIslandId', 'secretsSolved', 'x', 'y',
+          'activeQuest', 'totalKills', 'bossesDefeated'
+        ])
+        && save.version is number && save.version >= 1 && save.version <= 10
+        && (save.faction == 'pirate' || save.faction == 'marine')
+        && save.level is number && save.level >= 1 && save.level <= 1000
+        && save.exp is number && save.exp >= 0 && save.exp <= 100000000
+        && save.beli is number && save.beli >= 0 && save.beli <= 1000000000
+        && save.bounty is number && save.bounty >= 0 && save.bounty <= 1000000000
+        && save.statPoints is number && save.statPoints >= 0 && save.statPoints <= 5000
+        && isValidStatsMap(save.stats)
+        && save.equippedSlot is number && save.equippedSlot >= 1 && save.equippedSlot <= 4
+        && save.meleeId is string && save.meleeId.size() >= 1 && save.meleeId.size() <= 40
+        && isValidBoundedIdList(save.unlockedMelees, 20)
+        && isValidOptionalId(save.swordId)
+        && isValidBoundedIdList(save.unlockedSwords, 40)
+        && isValidOptionalId(save.gunId)
+        && isValidBoundedIdList(save.unlockedGuns, 40)
+        && isValidOptionalId(save.fruitId)
+        && isValidBoundedIdList(save.storedFruits, 40)
+        && save.mastery is map && save.mastery.keys().size() <= 80
+        && save.hasAura is bool
+        && save.hasInstinct is bool
+        && save.hasAirJump is bool
+        && save.auraOn is bool
+        && save.auraXp is number && save.auraXp >= 0 && save.auraXp <= 1000000
+        && (save.auraSkin == 'obsidian' || save.auraSkin == 'pure_red' || save.auraSkin == 'winter_sky' || save.auraSkin == 'snow_white' || save.auraSkin == 'azure')
+        && save.instinctOn is bool
+        && save.instinctXp is number && save.instinctXp >= 0 && save.instinctXp <= 1000000
+        && save.respawnIslandId is string && save.respawnIslandId.size() >= 1 && save.respawnIslandId.size() <= 64
+        && save.secretsSolved is bool
+        && save.x is number && save.x >= 0 && save.x <= 20000
+        && save.y is number && save.y >= 0 && save.y <= 20000
+        && isValidActiveQuest(save.activeQuest)
+        && save.totalKills is number && save.totalKills >= 0 && save.totalKills <= 10000000
+        && isValidBoundedIdList(save.bossesDefeated, 40);
+    }
+
+    function isValidPlayerSaveDoc(data) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'usernameKey', 'save', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'usernameKey', 'save', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && data.usernameKey is string && data.usernameKey.size() >= 3 && data.usernameKey.size() <= 64 && data.usernameKey.matches('^[a-z0-9_.@\\-]+$')
+        && isValidSaveMap(data.save)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /playerSaves/{userId} {
+      // Never allow listing other players' saves
+      allow list: if false;
+
+      // Owner-only single document read (no PII stored here)
+      allow get: if isValidId(userId) && isOwner(userId);
+
+      // Owner-only create with strict schema & server timestamps
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPlayerSaveDoc(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Owner-only update: ownerId, usernameKey, and createdAt are immutable
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPlayerSaveDoc(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().usernameKey == existing().usernameKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'save', 'updatedAt']);
+
+      // Owner-only delete
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+  }
+}

@@ -1,14 +1,23 @@
 import { useState } from 'react';
+import { LogIn, User, UserPlus } from 'lucide-react';
 import { TITLE_BG_IMAGE } from '../game/data';
 import type { Faction } from '../game/types';
 
 interface TitleScreenProps {
   hasSavedGame: boolean;
+  userName: string | null;
   onStartNew: (faction: Faction) => void;
   onContinue: () => void;
+  onOpenAuth: (mode: 'login' | 'register') => void;
 }
 
-export function TitleScreen({ hasSavedGame, onStartNew, onContinue }: TitleScreenProps) {
+export function TitleScreen({
+  hasSavedGame,
+  userName,
+  onStartNew,
+  onContinue,
+  onOpenAuth,
+}: TitleScreenProps) {
   const [faction, setFaction] = useState<Faction>('pirate');
   const [bgFailed, setBgFailed] = useState(false);
 
@@ -32,6 +41,39 @@ export function TitleScreen({ hasSavedGame, onStartNew, onContinue }: TitleScree
             'linear-gradient(100deg, rgba(10, 42, 74, 0.72) 0%, rgba(10, 42, 74, 0.42) 38%, rgba(10, 42, 74, 0.0) 68%), linear-gradient(to top, rgba(8, 32, 58, 0.68) 0%, rgba(8, 32, 58, 0.0) 16%)',
         }}
       />
+
+      {/* Top-Right: Login / Register Buttons (or Signed-In Account Badge) */}
+      <div className="relative z-20 flex items-center justify-end gap-2.5 px-6 pt-5">
+        {userName ? (
+          <button
+            type="button"
+            onClick={() => onOpenAuth('login')}
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900/88 hover:bg-slate-800 text-white border-2 border-emerald-400 font-extrabold text-sm shadow-[0_3px_0_#0f172a] cursor-pointer whitespace-nowrap"
+          >
+            <User className="w-4 h-4 text-emerald-300" />
+            <span>{userName}</span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => onOpenAuth('login')}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#f8fafc] hover:bg-white text-slate-900 border-2 border-[#0f172a] font-extrabold text-sm shadow-[0_4px_0_#334155] active:translate-y-0.5 cursor-pointer whitespace-nowrap"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>Đăng nhập</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAuth('register')}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950 border-2 border-[#0f172a] font-extrabold text-sm shadow-[0_4px_0_#78350f] active:translate-y-0.5 cursor-pointer whitespace-nowrap"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Đăng kí</span>
+            </button>
+          </>
+        )}
+      </div>
 
       {/* Asymmetric left-third title lockup & faction selector */}
       <div className="relative z-10 flex flex-col items-start justify-center flex-1 px-8 md:px-14 max-w-2xl">

@@ -15,6 +15,7 @@ import {
   getSwordById,
 } from './data';
 import {
+  INSTINCT_REGEN_SEC,
   SAVE_STORAGE_KEY,
   STOCK_STORAGE_KEY,
   advanceQuestProgress,
@@ -24,12 +25,20 @@ import {
   computeMaxEnergy,
   computeMaxHp,
   createNewSave,
+  doesAuraBuffAttack,
   findIslandAtPoint,
   formatBeli,
   generateFruitStock,
+  getAuraDamageReduction,
+  getAuraSkinMeta,
+  getAuraStage,
   getBoatCost,
   getExpToNext,
   getGachaCost,
+  getInstinctDodgeCost,
+  getInstinctLevel,
+  getInstinctMaxDodges,
+  getInstinctVisionRadius,
   getIslandDimensions,
   getMasteryForFruitOrMelee,
   getWaterDamagePerSec,
@@ -41,6 +50,7 @@ import {
 } from './rules';
 import type {
   ActiveModal,
+  AuraSkinId,
   EnemyTypeDef,
   EnemyVisualKind,
   EnemyWeaponKind,
@@ -106,6 +116,8 @@ interface Projectile {
   hitIds: Set<string>;
   kind: 'orb' | 'spear' | 'beam_bolt' | 'meteor' | 'bullet' | 'fist';
   skillSource?: 'fruit' | 'melee' | 'sword' | 'gun';
+  fruitId?: string | null;
+  chargeRatio?: number;
   owner?: EnemyEntity;
 }
 
@@ -125,6 +137,8 @@ interface ActiveAoe {
   burnSec?: number;
   knockback?: number;
   skillSource?: 'fruit' | 'melee' | 'sword' | 'gun';
+  fruitId?: string | null;
+  chargeRatio?: number;
   owner?: EnemyEntity;
 }
 
@@ -181,6 +195,7 @@ export interface EngineCallbacks {
   onStateChange: (state: GameScreenState) => void;
   onOpenModal: (modal: ActiveModal) => void;
   onGachaResult: (fruit: FruitDef) => void;
+  onSave?: (save: PlayerSaveData, manual: boolean) => void;
 }
 
 const PARTICLE_POOL_SIZE = 440;
@@ -236,8 +251,18 @@ export class GameEngine {
   private isTransformed = false;
   private isInvisible = false;
   private invisTimer = 0;
-  private instinctDodgesLeft = 4;
+  private instinctDodgesLeft = 2;
   private instinctRechargeTimer = 0;
+  private instinctBreakTimer = 0;
+  private chargingSkill: {
+    key: SkillKey;
+    slot: WeaponSlot;
+    elapsed: number;
+    maxCharge: number;
+    label: string;
+    color: string;
+    fruitId: string | null;
+  } | null = null;
   private autoAttackCd = 0;
   private skillCooldowns: Record<string, number> = {};
   private skillCooldownMax: Record<string, number> = {};
@@ -349,6 +374,9 @@ export class GameEngine {
     this.isFlying = false;
     this.isTransformed = false;
     this.isInvisible = false;
+    this.chargingSkill = null;
+    this.instinctBreakTimer = 0;
+    this.instinctDodgesLeft = getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp));
     this.fury = 100;
     this.skillCooldowns = {};
     this.skillCooldownMax = {};
@@ -380,6 +408,9 @@ export class GameEngine {
     this.isFlying = false;
     this.isTransformed = false;
     this.isInvisible = false;
+    this.chargingSkill = null;
+    this.instinctBreakTimer = 0;
+    this.instinctDodgesLeft = getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp));
     this.syncPlayerDerivedStats(true);
     this.setScreenState('playing');
     this.showToast(`Đã tải lại hành trình Lv.${this.save.level}!`);
@@ -413,10 +444,64 @@ export class GameEngine {
     this.save.y = Math.round(this.py);
     try {
       localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
-      if (notify) this.showToast('Đã lưu game vào trình duyệt!');
+      if (notify) this.showToast('Đã lưu tiến trình!');
     } catch {
       if (notify) this.showToast('Không thể lưu game.');
     }
+    this.callbacks.onSave?.({ ...this.save, stats: { ...this.save.stats }, mastery: { ...this.save.mastery } }, notify);
+  }
+
+  public getCurrentSave(): PlayerSaveData {
+    return {
+      ...this.save,
+      x: Math.round(this.px),
+      y: Math.round(this.py),
+      stats: { ...this.save.stats },
+      mastery: { ...this.save.mastery },
+      unlockedMelees: [...this.save.unlockedMelees],
+      unlockedSwords: [...this.save.unlockedSwords],
+      unlockedGuns: [...this.save.unlockedGuns],
+      storedFruits: [...this.save.storedFruits],
+      bossesDefeated: [...this.save.bossesDefeated],
+      activeQuest: this.save.activeQuest ? { ...this.save.activeQuest } : null,
+    };
+  }
+
+  public loadExternalSave(nextSave: PlayerSaveData, notice?: string) {
+    this.save = {
+      ...nextSave,
+      stats: { ...nextSave.stats },
+      mastery: { ...nextSave.mastery },
+      unlockedMelees: [...nextSave.unlockedMelees],
+      unlockedSwords: [...nextSave.unlockedSwords],
+      unlockedGuns: [...nextSave.unlockedGuns],
+      storedFruits: [...nextSave.storedFruits],
+      bossesDefeated: [...nextSave.bossesDefeated],
+      activeQuest: nextSave.activeQuest ? { ...nextSave.activeQuest } : null,
+    };
+    this.px = this.save.x;
+    this.py = this.save.y;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.inBoat = false;
+    this.isFlying = false;
+    this.isTransformed = false;
+    this.isInvisible = false;
+    this.chargingSkill = null;
+    this.instinctBreakTimer = 0;
+    this.instinctDodgesLeft = getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp));
+    try {
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
+    } catch {
+      // ignore storage errors
+    }
+    this.syncPlayerDerivedStats(true);
+    this.emitHud();
+    if (notice) this.showToast(notice);
+  }
+
+  public notifyToast(message: string) {
+    this.showToast(message);
   }
 
   public toggleMute(): boolean {
@@ -649,20 +734,25 @@ export class GameEngine {
       else if (key === 'q') this.triggerDash();
       else if (key === 'b') this.toggleBoat();
       else if (key === 'j') this.toggleAura();
+      else if (key === 'k') this.toggleInstinct();
       else if (key === 'e') this.handleInteractOrInstinct();
       else if (key === '1') this.selectWeaponSlot(1);
       else if (key === '2') this.selectWeaponSlot(2);
       else if (key === '3') this.selectWeaponSlot(3);
       else if (key === '4') this.selectWeaponSlot(4);
-      else if (key === 'z') this.triggerSkill('Z');
-      else if (key === 'x') this.triggerSkill('X');
-      else if (key === 'c') this.triggerSkill('C');
-      else if (key === 'v') this.triggerSkill('V');
+      else if (key === 'z') this.beginSkillCharge('Z');
+      else if (key === 'x') this.beginSkillCharge('X');
+      else if (key === 'c') this.beginSkillCharge('C');
+      else if (key === 'v') this.beginSkillCharge('V');
       else if (key === 'f') this.triggerSkill('F');
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      this.keysHeld.delete(e.key.toLowerCase());
+      const key = e.key.toLowerCase();
+      this.keysHeld.delete(key);
+      if (key === 'z' || key === 'x' || key === 'c' || key === 'v') {
+        this.releaseSkillCharge(key.toUpperCase() as SkillKey);
+      }
     };
 
     const onMouseMove = (e: MouseEvent) => {
@@ -688,6 +778,7 @@ export class GameEngine {
     const onBlur = () => {
       this.keysHeld.clear();
       this.mouseDown = false;
+      this.cancelSkillCharge();
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -983,12 +1074,12 @@ export class GameEngine {
     } else if (kind === 'aura') {
       this.save.hasAura = true;
       this.save.auraOn = true;
-      this.showToast('Đã học Aura / Haki Vũ Trang (Phím J, +20% sát thương)!');
+      this.showToast('Đã học Aura / Haki Vũ Trang (Phím J, Stage 0 → 5)!');
     } else {
       this.save.hasInstinct = true;
       this.save.instinctOn = true;
-      this.instinctDodgesLeft = 4;
-      this.showToast('Đã học Instinct / Haki Quan Sát (Phím E, né đòn tự động)!');
+      this.instinctDodgesLeft = getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp));
+      this.showToast('Đã học Instinct / Haki Quan Sát (Phím E/K, Lv.1 → 7)!');
     }
     sound.playLevelUp();
     this.saveGame(false);
@@ -1030,10 +1121,76 @@ export class GameEngine {
       return;
     }
     this.save.auraOn = !this.save.auraOn;
+    const stage = getAuraStage(this.save.auraXp);
+    const drPct = Math.round(getAuraDamageReduction(stage) * 100);
+    const skin = getAuraSkinMeta(this.save.auraSkin);
     sound.playSkill('heavy');
-    this.spawnBurst(this.px, this.py, '#1e293b', 14, 140, 'square');
-    this.showToast(this.save.auraOn ? 'Haki Vũ Trang: BẬT (+20% sát thương)' : 'Haki Vũ Trang: TẮT');
+    this.spawnBurst(this.px, this.py, skin.color, 14, 140, 'square');
+    this.showToast(
+      this.save.auraOn
+        ? `Haki Vũ Trang Stage ${stage}: BẬT (${drPct > 0 ? `Giảm ${drPct}% ST` : 'Tăng ST Võ/Kiếm/Súng'})`
+        : 'Haki Vũ Trang: TẮT',
+    );
     this.emitHud();
+  }
+
+  public setAuraSkin(skin: AuraSkinId) {
+    this.save.auraSkin = skin;
+    const meta = getAuraSkinMeta(skin);
+    this.spawnBurst(this.px, this.py, meta.color, 12, 110, 'ring');
+    this.showToast(`Đã đổi màu Haki: ${meta.label} (chỉ thẩm mỹ)`);
+    this.saveGame(false);
+    this.emitHud();
+  }
+
+  public toggleInstinct() {
+    if (!this.save.hasInstinct) {
+      this.showToast('Bạn chưa học Haki Quan Sát! Mua tại Ability Teacher (Làng Băng Giá).');
+      return;
+    }
+    if (this.instinctBreakTimer > 0) {
+      this.showToast(`Instinct đang bị vỡ! Chờ ${this.instinctBreakTimer.toFixed(1)}s để bật lại.`);
+      return;
+    }
+    this.save.instinctOn = !this.save.instinctOn;
+    const lv = getInstinctLevel(this.save.instinctXp);
+    const maxD = getInstinctMaxDodges(lv);
+    sound.playSkill('portal');
+    this.showToast(
+      this.save.instinctOn
+        ? `Haki Quan Sát Lv.${lv}: BẬT (${this.instinctDodgesLeft.toFixed(1)}/${maxD} lượt né)`
+        : 'Haki Quan Sát: TẮT',
+    );
+    this.emitHud();
+  }
+
+  private grantAuraXp(amount: number) {
+    if (!this.save.hasAura || !this.save.auraOn) return;
+    const before = getAuraStage(this.save.auraXp);
+    this.save.auraXp += amount;
+    const after = getAuraStage(this.save.auraXp);
+    if (after > before) {
+      const dr = Math.round(getAuraDamageReduction(after) * 100);
+      sound.playLevelUp();
+      this.spawnBurst(this.px, this.py, getAuraSkinMeta(this.save.auraSkin).rim, 26, 200, 'ring');
+      this.showToast(
+        `★ Haki Vũ Trang lên STAGE ${after}!${after === 5 ? ' (FULL BODY — -30% ST!)' : dr > 0 ? ` (-${dr}% ST nhận vào)` : ' (+20% ST)'}`,
+      );
+    }
+  }
+
+  private grantInstinctXp(amount: number) {
+    if (!this.save.hasInstinct) return;
+    const before = getInstinctLevel(this.save.instinctXp);
+    this.save.instinctXp += amount;
+    const after = getInstinctLevel(this.save.instinctXp);
+    if (after > before) {
+      const maxD = getInstinctMaxDodges(after);
+      this.instinctDodgesLeft = Math.min(maxD, this.instinctDodgesLeft + 1);
+      sound.playLevelUp();
+      this.spawnBurst(this.px, this.py, '#38bdf8', 24, 190, 'ring');
+      this.showToast(`★ Haki Quan Sát lên LV.${after}! (Tối đa ${maxD} lượt né)`);
+    }
   }
 
   public toggleBoat() {
@@ -1229,14 +1386,7 @@ export class GameEngine {
     }
 
     // Priority 4: Toggle Instinct (Haki Quan Sát)
-    if (this.save.hasInstinct) {
-      this.save.instinctOn = !this.save.instinctOn;
-      sound.playSkill('portal');
-      this.showToast(this.save.instinctOn ? 'Haki Quan Sát: BẬT (Né đòn tự động)' : 'Haki Quan Sát: TẮT');
-      this.emitHud();
-    } else {
-      this.showToast('Không có NPC ở gần. (Mua Haki Quan Sát tại Làng Băng Giá để dùng [E])');
-    }
+    this.toggleInstinct();
   }
 
   public triggerPrimaryAttack() {
@@ -1337,18 +1487,20 @@ export class GameEngine {
       gunId: this.save.gunId,
       fruitId: this.save.fruitId,
       auraOn: this.save.auraOn,
+      auraStage: getAuraStage(this.save.auraXp),
       transformed: this.isTransformed,
     });
 
     const sx = this.px + Math.cos(this.pFacing) * (range * 0.45);
     const sy = this.py + Math.sin(this.pFacing) * (range * 0.45);
+    const auraColor = getAuraSkinMeta(this.save.auraSkin).color;
 
     this.aoes.push({
       x: sx,
       y: sy,
       radius: range * 0.72,
-      color: this.save.auraOn ? '#1e293b' : (sword ? sword.color : '#f8fafc'),
-      secondaryColor: this.isTransformed && this.save.fruitId === 'buddha' ? '#facc15' : '#38bdf8',
+      color: this.save.auraOn ? auraColor : (sword ? sword.color : '#f8fafc'),
+      secondaryColor: this.isTransformed && this.save.fruitId === 'buddha' ? '#facc15' : getAuraSkinMeta(this.save.auraSkin).rim,
       life: 0.16,
       maxLife: 0.16,
       fromPlayer: true,
@@ -1363,28 +1515,96 @@ export class GameEngine {
     else sound.playPunch();
   }
 
-  public triggerSkill(key: SkillKey) {
+  public beginSkillCharge(key: SkillKey) {
+    if (this.screenState !== 'playing' || this.modalOpen) return;
+    if (key === 'F') {
+      this.triggerSkill('F');
+      return;
+    }
     const slot = this.save.equippedSlot;
     if (slot === 4 && this.save.fruitId) {
       const fruit = getFruitById(this.save.fruitId);
       const skill = fruit?.skills.find((s) => s.key === key);
-      if (fruit && skill) this.executeFruitSkill(fruit, skill);
+      if (!fruit || !skill) return;
+      // Instant toggles don't charge
+      if (skill.kind === 'flight' || skill.kind === 'donut' || skill.kind === 'warp' || skill.kind === 'transform' || skill.kind === 'invis') {
+        this.executeFruitSkill(fruit, skill, 0);
+        return;
+      }
+      const mastery = getMasteryForFruitOrMelee(this.save.mastery, fruit.id);
+      if (mastery < skill.masteryReq) {
+        this.showToast(`Cần Mastery ${skill.masteryReq} để mở [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
+        return;
+      }
+      if ((this.skillCooldowns[skill.key] ?? 0) > 0 || this.energy < skill.energyCost) return;
+      this.chargingSkill = { key, slot: 4, elapsed: 0, maxCharge: 0.85, label: skill.name, color: skill.color, fruitId: fruit.id };
+      sound.playSkill('smoke');
+      this.emitHud();
       return;
     }
     if (slot === 2 && this.save.swordId) {
       const sword = getSwordById(this.save.swordId);
       const skill = sword?.skills.find((s) => s.key === key);
-      if (sword && skill) this.executeWeaponSkill(sword.id, 2, skill);
+      if (!sword || !skill) return;
+      const mastery = getMasteryForFruitOrMelee(this.save.mastery, sword.id);
+      if (mastery < skill.masteryReq || (this.skillCooldowns[skill.key] ?? 0) > 0 || this.energy < skill.energyCost) {
+        this.executeWeaponSkill(sword.id, 2, skill, 0);
+        return;
+      }
+      this.chargingSkill = { key, slot: 2, elapsed: 0, maxCharge: 0.7, label: skill.name, color: skill.color, fruitId: null };
+      this.emitHud();
       return;
     }
     if (slot === 1) {
       const melee = getMeleeById(this.save.meleeId);
       const skill = melee.skills.find((s) => s.key === key);
-      if (skill) this.executeWeaponSkill(melee.id, 1, skill);
+      if (!skill) return;
+      const mastery = getMasteryForFruitOrMelee(this.save.mastery, melee.id);
+      if (mastery < skill.masteryReq || (this.skillCooldowns[skill.key] ?? 0) > 0 || this.energy < skill.energyCost) {
+        this.executeWeaponSkill(melee.id, 1, skill, 0);
+        return;
+      }
+      this.chargingSkill = { key, slot: 1, elapsed: 0, maxCharge: 0.65, label: skill.name, color: skill.color, fruitId: null };
+      this.emitHud();
     }
   }
 
-  private executeWeaponSkill(sourceId: string, slot: WeaponSlot, skill: MeleeSkillDef) {
+  public releaseSkillCharge(key: SkillKey) {
+    if (!this.chargingSkill || this.chargingSkill.key !== key) return;
+    const cs = this.chargingSkill;
+    const ratio = Math.max(0, Math.min(1, cs.elapsed / cs.maxCharge));
+    this.chargingSkill = null;
+    this.triggerSkill(key, ratio);
+  }
+
+  public cancelSkillCharge() {
+    if (!this.chargingSkill) return;
+    this.chargingSkill = null;
+    this.emitHud();
+  }
+
+  public triggerSkill(key: SkillKey, chargeRatio = 0) {
+    const slot = this.save.equippedSlot;
+    if (slot === 4 && this.save.fruitId) {
+      const fruit = getFruitById(this.save.fruitId);
+      const skill = fruit?.skills.find((s) => s.key === key);
+      if (fruit && skill) this.executeFruitSkill(fruit, skill, chargeRatio);
+      return;
+    }
+    if (slot === 2 && this.save.swordId) {
+      const sword = getSwordById(this.save.swordId);
+      const skill = sword?.skills.find((s) => s.key === key);
+      if (sword && skill) this.executeWeaponSkill(sword.id, 2, skill, chargeRatio);
+      return;
+    }
+    if (slot === 1) {
+      const melee = getMeleeById(this.save.meleeId);
+      const skill = melee.skills.find((s) => s.key === key);
+      if (skill) this.executeWeaponSkill(melee.id, 1, skill, chargeRatio);
+    }
+  }
+
+  private executeWeaponSkill(sourceId: string, slot: WeaponSlot, skill: MeleeSkillDef, chargeRatio = 0) {
     const mastery = getMasteryForFruitOrMelee(this.save.mastery, sourceId);
     if (mastery < skill.masteryReq) {
       this.showToast(`Cần Mastery ${skill.masteryReq} để mở chiêu [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
@@ -1409,10 +1629,12 @@ export class GameEngine {
       gunId: this.save.gunId,
       fruitId: this.save.fruitId,
       auraOn: this.save.auraOn,
+      auraStage: getAuraStage(this.save.auraXp),
+      chargeRatio,
       skillMult: skill.damageMult,
       transformed: this.isTransformed,
     });
-    const rangeBoost = this.isTransformed && this.save.fruitId === 'buddha' ? 1.8 : 1;
+    const rangeBoost = (this.isTransformed && this.save.fruitId === 'buddha' ? 1.8 : 1) * (1 + chargeRatio * 0.28);
 
     if (skill.kind === 'dash_kick') {
       this.px += Math.cos(this.pFacing) * Math.min(skill.range, 160);
@@ -1420,7 +1642,7 @@ export class GameEngine {
       this.aoes.push({
         x: this.px, y: this.py, radius: skill.radius * rangeBoost, color: skill.color, secondaryColor: '#fff',
         life: 0.25, maxLife: 0.25, fromPlayer: true, damage: dmg, hitDone: false, kind: 'ring', knockback: 260,
-        skillSource: slot === 2 ? 'sword' : 'melee',
+        skillSource: slot === 2 ? 'sword' : 'melee', chargeRatio,
       });
     } else if (skill.kind === 'beam') {
       this.projectiles.push({
@@ -1490,7 +1712,7 @@ export class GameEngine {
     this.emitHud();
   }
 
-  private executeFruitSkill(fruit: FruitDef, skill: FruitSkillDef) {
+  private executeFruitSkill(fruit: FruitDef, skill: FruitSkillDef, chargeRatio = 0) {
     const mastery = getMasteryForFruitOrMelee(this.save.mastery, fruit.id);
     if (mastery < skill.masteryReq) {
       this.showToast(`Cần Mastery ${skill.masteryReq} để mở [${skill.key}] ${skill.name}! (Hiện tại: ${Math.floor(mastery)})`);
@@ -1576,10 +1798,12 @@ export class GameEngine {
       gunId: this.save.gunId,
       fruitId: this.save.fruitId,
       auraOn: this.save.auraOn,
+      auraStage: getAuraStage(this.save.auraXp),
+      chargeRatio,
       skillMult: skill.damageMult,
       transformed: this.isTransformed,
     });
-    const boost = this.isTransformed ? 1.4 : 1;
+    const boost = (this.isTransformed ? 1.4 : 1) * (1 + chargeRatio * 0.28);
 
     const soundEl =
       fruit.id === 'flame' || fruit.id === 'magma' || fruit.id === 'dragon' ? 'fire' :
@@ -1587,11 +1811,12 @@ export class GameEngine {
       fruit.id === 'rumble' ? 'lightning' :
       fruit.id === 'light' || fruit.id === 'buddha' ? 'light' :
       fruit.id === 'portal' ? 'portal' : 'smoke';
-    sound.playSkill(skill.key === 'V' ? 'heavy' : soundEl);
+    sound.playSkill(skill.key === 'V' || chargeRatio >= 0.8 ? 'heavy' : soundEl);
 
-    if (skill.key === 'V') {
-      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.9);
-      this.hitstopTimer = 0.05;
+    if (skill.key === 'V' || chargeRatio >= 0.8) {
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.85);
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
+      this.spawnBurst(this.px, this.py, skill.color, 18, 220, 'ring');
     } else {
       this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
     }
@@ -1604,7 +1829,7 @@ export class GameEngine {
 
     if (skill.kind === 'projectile' || skill.kind === 'pull') {
       const speed = skill.key === 'V' ? 420 : 620;
-      const rad = skill.key === 'V' ? 44 * boost : 22 * boost;
+      const rad = (skill.key === 'V' ? 46 : 23) * boost;
       this.projectiles.push({
         fromPlayer: true,
         x: this.px + Math.cos(this.pFacing) * 24,
@@ -1625,9 +1850,11 @@ export class GameEngine {
         hitIds: new Set(),
         kind: skill.key === 'V' ? 'meteor' : 'orb',
         skillSource: 'fruit',
+        fruitId: fruit.id,
+        chargeRatio,
       });
     } else if (skill.kind === 'barrage') {
-      const count = skill.key === 'V' ? 10 : 5;
+      const count = skill.key === 'V' ? 10 : 5 + Math.round(chargeRatio * 3);
       for (let i = 0; i < count; i++) {
         if (skill.key === 'V' || fruit.id === 'light' || fruit.id === 'dragon') {
           const ang = Math.random() * Math.PI * 2;
@@ -1635,19 +1862,21 @@ export class GameEngine {
           this.aoes.push({
             x: tx + Math.cos(ang) * r,
             y: ty + Math.sin(ang) * r,
-            radius: (skill.key === 'V' ? 88 : 54) * boost,
+            radius: (skill.key === 'V' ? 88 : 56) * boost,
             color: skill.color,
             secondaryColor: skill.secondaryColor ?? '#fff',
-            life: 0.42 + i * 0.05,
-            maxLife: 0.42,
+            life: 0.44 + i * 0.05,
+            maxLife: 0.44,
             fromPlayer: true,
             damage: Math.round(dmg * (skill.key === 'V' ? 0.38 : 0.55)),
             hitDone: false,
-            kind: 'pillar',
+            kind: fruit.id === 'ice' ? 'ice' : fruit.id === 'magma' ? 'lava' : 'pillar',
             stunSec: skill.stunSec,
             burnSec: skill.burnSec,
             knockback: 180,
             skillSource: 'fruit',
+            fruitId: fruit.id,
+            chargeRatio,
           });
         } else {
           const ang = this.pFacing + (i - (count - 1) / 2) * 0.14;
@@ -1657,19 +1886,21 @@ export class GameEngine {
             y: this.py + Math.sin(ang) * 20,
             vx: Math.cos(ang) * 650,
             vy: Math.sin(ang) * 650,
-            radius: 14 * boost,
+            radius: 15 * boost,
             damage: Math.round(dmg * 0.48),
             color: skill.color,
             secondaryColor: skill.secondaryColor ?? '#fff',
             life: 0.7,
             maxLife: 0.7,
-            explodeRadius: 48,
+            explodeRadius: 48 * (1 + chargeRatio * 0.2),
             stunSec: skill.stunSec ?? 0,
             burnSec: skill.burnSec ?? 0,
             knockback: 140,
             hitIds: new Set(),
             kind: fruit.id === 'ice' ? 'spear' : 'orb',
             skillSource: 'fruit',
+            fruitId: fruit.id,
+            chargeRatio,
           });
         }
       }
@@ -1680,7 +1911,7 @@ export class GameEngine {
         y: this.py + Math.sin(this.pFacing) * 26,
         vx: Math.cos(this.pFacing) * 760,
         vy: Math.sin(this.pFacing) * 760,
-        radius: 28 * boost,
+        radius: 30 * boost,
         damage: dmg,
         color: skill.color,
         secondaryColor: skill.secondaryColor ?? '#fff',
@@ -1694,9 +1925,11 @@ export class GameEngine {
         hitIds: new Set(),
         kind: 'beam_bolt',
         skillSource: 'fruit',
+        fruitId: fruit.id,
+        chargeRatio,
       });
     } else if (skill.kind === 'teleport_kick' || skill.kind === 'dash_attack' || skill.kind === 'grab') {
-      this.spawnBurst(this.px, this.py, skill.color, 12, 130, 'square');
+      this.spawnBurst(this.px, this.py, skill.color, 14, 140, 'square');
       this.px = Math.max(80, Math.min(WORLD_SIZE - 80, tx));
       this.py = Math.max(80, Math.min(WORLD_SIZE - 80, ty));
       this.aoes.push({
@@ -1705,8 +1938,8 @@ export class GameEngine {
         radius: skill.radius * boost,
         color: skill.color,
         secondaryColor: skill.secondaryColor ?? '#fff',
-        life: 0.36,
-        maxLife: 0.36,
+        life: 0.38,
+        maxLife: 0.38,
         fromPlayer: true,
         damage: dmg,
         hitDone: false,
@@ -1715,6 +1948,8 @@ export class GameEngine {
         burnSec: skill.burnSec,
         knockback: skill.knockback ?? 320,
         skillSource: 'fruit',
+        fruitId: fruit.id,
+        chargeRatio,
       });
     } else {
       // aoe, slam, domain
@@ -1724,8 +1959,8 @@ export class GameEngine {
         radius: skill.radius * boost,
         color: skill.color,
         secondaryColor: skill.secondaryColor ?? '#fff',
-        life: skill.kind === 'domain' ? 1.1 : 0.48,
-        maxLife: skill.kind === 'domain' ? 1.1 : 0.48,
+        life: skill.kind === 'domain' ? 1.15 : 0.54,
+        maxLife: skill.kind === 'domain' ? 1.15 : 0.54,
         fromPlayer: true,
         damage: dmg,
         hitDone: false,
@@ -1734,6 +1969,8 @@ export class GameEngine {
         burnSec: skill.burnSec,
         knockback: skill.knockback ?? 300,
         skillSource: 'fruit',
+        fruitId: fruit.id,
+        chargeRatio,
       });
     }
 
@@ -1867,12 +2104,25 @@ export class GameEngine {
       if (this.invisTimer <= 0) this.isInvisible = false;
     }
 
-    // Instinct dodge recharge
-    if (this.save.hasInstinct && this.instinctDodgesLeft < 4) {
+    // Skill hold-to-charge timer & aim tracking
+    if (this.chargingSkill) {
+      this.chargingSkill.elapsed = Math.min(this.chargingSkill.maxCharge, this.chargingSkill.elapsed + dt);
+      const wm = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
+      this.pFacing = Math.atan2(wm.y - this.py, wm.x - this.px);
+    }
+
+    // Instinct break recovery
+    if (this.instinctBreakTimer > 0) {
+      this.instinctBreakTimer = Math.max(0, this.instinctBreakTimer - dt);
+    }
+
+    // Instinct dodge recharge (1 dodge per 30s, max scaled by Instinct Level 1-7)
+    const maxDodges = getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp));
+    if (this.save.hasInstinct && this.instinctDodgesLeft < maxDodges) {
       this.instinctRechargeTimer += dt;
-      if (this.instinctRechargeTimer >= 8) {
+      if (this.instinctRechargeTimer >= INSTINCT_REGEN_SEC) {
         this.instinctRechargeTimer = 0;
-        this.instinctDodgesLeft += 1;
+        this.instinctDodgesLeft = Math.min(maxDodges, this.instinctDodgesLeft + 1);
       }
     }
 
@@ -2542,12 +2792,25 @@ export class GameEngine {
       return;
     }
 
-    // Instinct (Haki Quan Sát) auto-dodge
-    if (this.save.hasInstinct && this.save.instinctOn && this.instinctDodgesLeft > 0) {
-      this.instinctDodgesLeft -= 1;
-      this.spawnFloatingText(this.px, this.py - 34, 'NÉ ĐÒN!', '#38bdf8', 15);
-      this.spawnBurst(this.px, this.py, '#e0f2fe', 10, 120, 'ring');
-      return;
+    // Instinct (Haki Quan Sát) auto-dodge & Instinct Break (if hit while charging skill!)
+    if (this.save.hasInstinct && this.save.instinctOn && this.instinctBreakTimer <= 0) {
+      if (this.chargingSkill) {
+        // Authentic Ken-Tricking risk: taking a hit while holding a skill breaks Instinct!
+        this.instinctBreakTimer = 3.5;
+        this.save.instinctOn = false;
+        this.spawnFloatingText(this.px, this.py - 38, 'VỠ HAKI!', '#f97316', 17);
+        this.spawnBurst(this.px, this.py, '#f97316', 16, 170, 'ring');
+        this.showToast('Instinct bị phá vỡ khi đang giữ chiêu!');
+      } else {
+        const cost = getInstinctDodgeCost(Boolean(attacker?.type.isBoss));
+        if (this.instinctDodgesLeft >= cost) {
+          this.instinctDodgesLeft = Math.max(0, Number((this.instinctDodgesLeft - cost).toFixed(1)));
+          this.grantInstinctXp(1);
+          this.spawnFloatingText(this.px, this.py - 34, `NÉ ĐÒN! (-${cost})`, '#38bdf8', 15);
+          this.spawnBurst(this.px, this.py, '#e0f2fe', 12, 130, 'ring');
+          return;
+        }
+      }
     }
 
     let dmg = rawDamage;
@@ -2555,7 +2818,9 @@ export class GameEngine {
       dmg *= this.save.fruitId === 'buddha' ? 0.6 : 0.68;
     }
     if (this.save.auraOn) {
-      dmg *= 0.88;
+      const auraStage = getAuraStage(this.save.auraXp);
+      dmg *= 1 - getAuraDamageReduction(auraStage);
+      this.grantAuraXp(1); // +1 Aura XP when hit with Aura active
     }
     dmg = Math.max(1, Math.round(dmg));
     this.hp -= dmg;
@@ -2589,13 +2854,18 @@ export class GameEngine {
       this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.28);
     }
 
-    // Grant Mastery to used weapon/fruit
+    // Grant Mastery to used weapon/fruit & Aura XP (ONLY Melee, Sword, Gun, or Dough!)
     if (skillSource === 'fruit' && this.save.fruitId) {
       this.save.mastery[this.save.fruitId] = (this.save.mastery[this.save.fruitId] ?? 1) + (heavy ? 1.8 : 0.7);
+      if (doesAuraBuffAttack(4, this.save.fruitId)) this.grantAuraXp(1);
     } else if (skillSource === 'melee') {
       this.save.mastery[this.save.meleeId] = (this.save.mastery[this.save.meleeId] ?? 1) + (heavy ? 1.5 : 0.6);
+      this.grantAuraXp(1);
     } else if (skillSource === 'sword' && this.save.swordId) {
       this.save.mastery[this.save.swordId] = (this.save.mastery[this.save.swordId] ?? 1) + (heavy ? 1.5 : 0.6);
+      this.grantAuraXp(1);
+    } else if (skillSource === 'gun') {
+      this.grantAuraXp(1);
     }
 
     if (e.hp <= 0) {
@@ -2853,8 +3123,24 @@ export class GameEngine {
       hasInstinct: this.save.hasInstinct,
       hasAirJump: this.save.hasAirJump,
       auraOn: this.save.auraOn,
+      auraStage: getAuraStage(this.save.auraXp),
+      auraXp: this.save.auraXp,
+      auraSkin: this.save.auraSkin,
+      auraDmgReduction: getAuraDamageReduction(getAuraStage(this.save.auraXp)),
       instinctOn: this.save.instinctOn,
+      instinctLevel: getInstinctLevel(this.save.instinctXp),
+      instinctXp: this.save.instinctXp,
       instinctDodgesLeft: this.instinctDodgesLeft,
+      instinctMaxDodges: getInstinctMaxDodges(getInstinctLevel(this.save.instinctXp)),
+      instinctBrokenSec: Number(this.instinctBreakTimer.toFixed(1)),
+      chargingSkill: this.chargingSkill
+        ? {
+            key: this.chargingSkill.key,
+            ratio: Math.min(1, this.chargingSkill.elapsed / this.chargingSkill.maxCharge),
+            label: this.chargingSkill.label,
+            color: this.chargingSkill.color,
+          }
+        : null,
       inBoat: this.inBoat,
       inWater: !isLandPoint(this.px, this.py) && !this.inBoat && !this.isFlying,
       isFlying: this.isFlying,
@@ -2945,10 +3231,23 @@ export class GameEngine {
       this.drawNpc(ctx, npc);
     }
 
-    // Enemies
+    // Enemies (+ Instinct Sense vision ring & silhouette when Observation Haki is ON)
+    const senseActive = this.save.hasInstinct && this.save.instinctOn && this.instinctBreakTimer <= 0;
+    const senseRadius = senseActive ? getInstinctVisionRadius(this.save.instinctXp) : 0;
     for (const e of this.enemies) {
       if (e.dead && e.koTimer <= 0) continue;
       if (Math.abs(e.x - this.camX) > this.viewW * 0.68 || Math.abs(e.y - this.camY) > this.viewH * 0.68) continue;
+      if (senseActive && !e.dead && Math.hypot(e.x - this.px, e.y - this.py) <= senseRadius) {
+        ctx.save();
+        ctx.strokeStyle = e.type.isBoss ? 'rgba(250, 204, 21, 0.95)' : 'rgba(125, 211, 252, 0.92)';
+        ctx.lineWidth = e.type.isBoss ? 3.5 : 2.6;
+        ctx.setLineDash([7, 4]);
+        ctx.lineDashOffset = -this.worldTime * 18;
+        ctx.beginPath();
+        ctx.ellipse(e.x, e.y + 12 * e.type.scale, 30 * e.type.scale, 14 * e.type.scale, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       this.drawEnemy(ctx, e);
     }
 
@@ -4031,6 +4330,9 @@ export class GameEngine {
       attackAnim?: number;
       hitFlash?: number;
       auraOn?: boolean;
+      auraStage?: number;
+      auraSkin?: AuraSkinId;
+      chargePose?: { kind: 'fruit' | 'sword' | 'gun' | 'melee'; ratio: number; color: string; fruitId: string | null } | null;
       facing: number;
       swordColor?: string;
       weaponKind?: EnemyWeaponKind;
@@ -4045,10 +4347,11 @@ export class GameEngine {
   ) {
     const {
       x, y, z = 0, scale = 1, shirtColor, pantsColor, hairColor, hatColor,
-      walkPhase, attackAnim = 0, hitFlash = 0, auraOn = false, swordColor,
-      weaponKind, cloakColor, squashX = 1, squashY = 1, alpha = 1,
+      walkPhase, attackAnim = 0, hitFlash = 0, auraOn = false, auraStage = 1, auraSkin = 'obsidian',
+      chargePose = null, swordColor, weaponKind, cloakColor, squashX = 1, squashY = 1, alpha = 1,
       transformFruit = null, visualKind, isBoss = false,
     } = params;
+    const auraPalette = getAuraSkinMeta(auraSkin);
 
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -4176,19 +4479,31 @@ export class GameEngine {
         ? '#94a3b8'
         : '#fde6c4';
 
-    // Legs (blocky Roblox style)
+    // Legs (blocky Roblox style + Aura Stage 4 thigh / Stage 5 Full Body coating!)
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2.2;
-    ctx.fillStyle = pantsColor;
+    ctx.fillStyle = auraOn && auraStage >= 5 ? auraPalette.color : pantsColor;
     ctx.fillRect(-11, 6 + swing * 0.5, 9, 13);
     ctx.strokeRect(-11, 6 + swing * 0.5, 9, 13);
     ctx.fillRect(2, 6 - swing * 0.5, 9, 13);
     ctx.strokeRect(2, 6 - swing * 0.5, 9, 13);
+    if (auraOn && auraStage === 4) {
+      ctx.fillStyle = auraPalette.color;
+      ctx.fillRect(-11, 6 + swing * 0.5, 9, 6);
+      ctx.fillRect(2, 6 - swing * 0.5, 9, 6);
+    }
 
-    // Torso
-    ctx.fillStyle = hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#facc15' : shirtColor);
+    // Torso (coated in Aura Stage 3+)
+    ctx.fillStyle = hitFlash > 0 ? '#ffffff' : auraOn && auraStage >= 3 ? auraPalette.color : (transformFruit === 'buddha' ? '#facc15' : shirtColor);
     ctx.fillRect(-13, -12, 26, 20);
     ctx.strokeRect(-13, -12, 26, 20);
+    if (auraOn && auraStage >= 3) {
+      ctx.strokeStyle = auraPalette.rim;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(-13, -12, 26, 20);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.2;
+    }
 
     // Striped outfits (Chef/Bobby, Pirate, Prisoner, Warden)
     if (hitFlash <= 0 && (visualKind === 'clown_buggy' || visualKind === 'pirate_striped')) {
@@ -4224,20 +4539,37 @@ export class GameEngine {
       ctx.fillRect(-12, -10, 24, 4);
     }
 
-    // Arms (blackened if Aura Haki Vũ Trang is ON!)
+    // Arms with progressive Aura coating (Stage 0 hands -> Stage 1 forearms -> Stage 2+ full arms) & hold-to-charge stance offsets!
     const baseArm = hitFlash > 0 ? '#ffffff' : (transformFruit === 'buddha' ? '#fde047' : skinColor);
-    const armColor = auraOn ? '#18181b' : baseArm;
+    const armLiftL = chargePose?.kind === 'fruit' ? -10 - chargePose.ratio * 6 : chargePose?.kind === 'melee' ? -5 : 0;
+    const armLiftR = chargePose?.kind === 'fruit' ? -10 - chargePose.ratio * 6 : chargePose?.kind === 'sword' ? -9 : chargePose?.kind === 'gun' ? -4 : chargePose?.kind === 'melee' ? -7 : 0;
+    const armColor = auraOn && auraStage >= 2 ? auraPalette.color : baseArm;
     ctx.fillStyle = armColor;
-    ctx.fillRect(-21, -10 - swing * 0.4, 8, 16);
-    ctx.strokeRect(-21, -10 - swing * 0.4, 8, 16);
-    ctx.fillRect(13, -10 + swing * 0.4 - armAtk, 8, 16);
-    ctx.strokeRect(13, -10 + swing * 0.4 - armAtk, 8, 16);
+    ctx.fillRect(-21, -10 - swing * 0.4 + armLiftL, 8, 16);
+    ctx.strokeRect(-21, -10 - swing * 0.4 + armLiftL, 8, 16);
+    ctx.fillRect(13, -10 + swing * 0.4 - armAtk + armLiftR, 8, 16);
+    ctx.strokeRect(13, -10 + swing * 0.4 - armAtk + armLiftR, 8, 16);
 
     if (auraOn) {
-      ctx.strokeStyle = '#f8fafc';
-      ctx.lineWidth = 1.4;
-      ctx.strokeRect(-21, -10 - swing * 0.4, 8, 16);
-      ctx.strokeRect(13, -10 + swing * 0.4 - armAtk, 8, 16);
+      if (auraStage === 0) {
+        // Stage 0: Fists / hands only
+        ctx.fillStyle = auraPalette.color;
+        ctx.fillRect(-21, 1 - swing * 0.4 + armLiftL, 8, 5);
+        ctx.fillRect(13, 1 + swing * 0.4 - armAtk + armLiftR, 8, 5);
+      } else if (auraStage === 1) {
+        // Stage 1: Forearms / wrists
+        ctx.fillStyle = auraPalette.color;
+        ctx.fillRect(-21, -4 - swing * 0.4 + armLiftL, 8, 10);
+        ctx.fillRect(13, -4 + swing * 0.4 - armAtk + armLiftR, 8, 10);
+      }
+      ctx.strokeStyle = auraPalette.rim;
+      ctx.lineWidth = auraStage >= 5 ? 2 : 1.4;
+      ctx.strokeRect(-21, -10 - swing * 0.4 + armLiftL, 8, 16);
+      ctx.strokeRect(13, -10 + swing * 0.4 - armAtk + armLiftR, 8, 16);
+      if (auraStage >= 5) {
+        ctx.strokeRect(-11, 6 + swing * 0.5, 9, 13);
+        ctx.strokeRect(2, 6 - swing * 0.5, 9, 13);
+      }
     }
 
     // Weapons in right hand (authentic custom silhouettes)
@@ -4518,13 +4850,46 @@ export class GameEngine {
       : 1;
     const sword = this.save.equippedSlot === 2 ? getSwordById(this.save.swordId) : null;
 
-    // Bright subtle locator ring under player feet so player always pops cleanly
+    const auraStage = getAuraStage(this.save.auraXp);
+    const chargePose = this.chargingSkill
+      ? {
+          kind: (this.chargingSkill.slot === 4
+            ? 'fruit'
+            : this.chargingSkill.slot === 2
+              ? 'sword'
+              : this.chargingSkill.slot === 3
+                ? 'gun'
+                : 'melee') as 'fruit' | 'sword' | 'gun' | 'melee',
+          ratio: Math.min(1, this.chargingSkill.elapsed / this.chargingSkill.maxCharge),
+          color: this.chargingSkill.color,
+          fruitId: this.chargingSkill.fruitId,
+        }
+      : null;
+
+    // Bright subtle locator ring under player feet (plus swirling charge aura ring when holding a skill!)
     ctx.save();
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = chargePose ? chargePose.color : 'rgba(250, 204, 21, 0.85)';
+    ctx.lineWidth = chargePose ? 4 : 3;
     ctx.beginPath();
-    ctx.ellipse(this.px, this.py + 18, 22 * scale, 10 * scale, 0, 0, Math.PI * 2);
+    ctx.ellipse(this.px, this.py + 18, (22 + (chargePose ? chargePose.ratio * 24 : 0)) * scale, (10 + (chargePose ? chargePose.ratio * 10 : 0)) * scale, 0, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Gun laser sight line or sword ready slash arc while holding
+    if (chargePose && chargePose.kind === 'gun') {
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(this.px, this.py - 4);
+      ctx.lineTo(this.px + Math.cos(this.pFacing) * 280, this.py - 4 + Math.sin(this.pFacing) * 280);
+      ctx.stroke();
+    } else if (chargePose && chargePose.kind === 'sword') {
+      ctx.strokeStyle = chargePose.color;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(this.px, this.py, 44 * scale + chargePose.ratio * 16, this.pFacing - 0.9, this.pFacing + 0.9);
+      ctx.stroke();
+    }
     ctx.restore();
 
     this.drawBlockyCharacter(ctx, {
@@ -4541,13 +4906,106 @@ export class GameEngine {
       attackAnim: this.attackAnim,
       hitFlash: this.hitFlash,
       auraOn: this.save.auraOn,
+      auraStage,
+      auraSkin: this.save.auraSkin,
+      chargePose,
       facing: this.pFacing,
       swordColor: sword?.color,
-      squashX: this.squashX,
-      squashY: this.squashY,
+      squashX: this.squashX * (chargePose ? 1 + chargePose.ratio * 0.08 : 1),
+      squashY: this.squashY * (chargePose ? 1 - chargePose.ratio * 0.08 : 1),
       alpha: this.isInvisible ? 0.32 : 1,
       transformFruit: this.isTransformed ? this.save.fruitId : null,
     });
+
+    // Signature layered elemental energy orb offset clearly ahead/above hands while holding a Fruit or Melee skill!
+    if (chargePose && (chargePose.kind === 'fruit' || chargePose.kind === 'melee')) {
+      ctx.save();
+      const fid = chargePose.fruitId;
+      const orbR = 11 + chargePose.ratio * 14;
+      const ox = this.px + Math.cos(this.pFacing) * (28 + chargePose.ratio * 8);
+      const oy = this.py - 28 + Math.sin(this.pFacing) * 8 - chargePose.ratio * 12;
+
+      // Outer corona aura
+      ctx.fillStyle = chargePose.color;
+      ctx.globalAlpha = 0.28 + chargePose.ratio * 0.22;
+      ctx.beginPath();
+      ctx.arc(ox, oy, orbR * 1.55 + Math.sin(this.worldTime * 16) * 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Element-specific silhouette accents around the orb
+      if (fid === 'flame' || fid === 'dragon' || fid === 'magma') {
+        for (let i = 0; i < 6; i++) {
+          const a = this.worldTime * 6 + (i * Math.PI * 2) / 6;
+          ctx.fillStyle = i % 2 === 0 ? '#facc15' : chargePose.color;
+          ctx.beginPath();
+          ctx.moveTo(ox + Math.cos(a) * orbR * 0.7, oy + Math.sin(a) * orbR * 0.7);
+          ctx.lineTo(ox + Math.cos(a + 0.28) * orbR * 1.48, oy + Math.sin(a + 0.28) * orbR * 1.48);
+          ctx.lineTo(ox + Math.cos(a - 0.28) * orbR * 1.12, oy + Math.sin(a - 0.28) * orbR * 1.12);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else if (fid === 'ice') {
+        ctx.fillStyle = '#e0f2fe';
+        ctx.strokeStyle = '#0284c7';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 4; i++) {
+          const a = this.worldTime * 2.5 + (i * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.moveTo(ox + Math.cos(a) * orbR * 1.65, oy + Math.sin(a) * orbR * 1.65);
+          ctx.lineTo(ox + Math.cos(a + 0.45) * orbR * 0.6, oy + Math.sin(a + 0.45) * orbR * 0.6);
+          ctx.lineTo(ox + Math.cos(a - 0.45) * orbR * 0.6, oy + Math.sin(a - 0.45) * orbR * 0.6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (fid === 'rumble') {
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.lineWidth = 2.5;
+        for (let i = 0; i < 4; i++) {
+          const a = this.worldTime * 11 + (i * Math.PI) / 2;
+          const midR = orbR * 1.15;
+          const tipR = orbR * 1.7;
+          ctx.beginPath();
+          ctx.moveTo(ox + Math.cos(a) * orbR * 0.6, oy + Math.sin(a) * orbR * 0.6);
+          ctx.lineTo(ox + Math.cos(a + 0.25) * midR, oy + Math.sin(a + 0.25) * midR);
+          ctx.lineTo(ox + Math.cos(a - 0.15) * tipR, oy + Math.sin(a - 0.15) * tipR);
+          ctx.stroke();
+        }
+      }
+
+      // Crisp inner layered core
+      ctx.fillStyle = chargePose.color;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(ox, oy, orbR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.arc(ox - orbR * 0.15, oy - orbR * 0.18, orbR * 0.56, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ox - orbR * 0.22, oy - orbR * 0.24, orbR * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Orbiting energy motes
+      for (let i = 0; i < 3; i++) {
+        const a = this.worldTime * 8 + (i * Math.PI * 2) / 3;
+        ctx.fillStyle = '#fef9c3';
+        ctx.strokeStyle = chargePose.color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(ox + Math.cos(a) * (orbR + 9), oy + Math.sin(a) * (orbR + 9), 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   private drawNpc(ctx: CanvasRenderingContext2D, npc: NpcDef) {
@@ -4680,25 +5138,99 @@ export class GameEngine {
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(Math.atan2(p.vy, p.vx));
-    if (p.kind === 'spear') {
+    const fid = p.fruitId;
+    if (p.kind === 'spear' || fid === 'ice') {
       ctx.fillStyle = p.color;
-      ctx.strokeStyle = '#0f172a';
+      ctx.strokeStyle = '#0c4a6e';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(p.radius * 1.4, 0);
-      ctx.lineTo(-p.radius, -6);
-      ctx.lineTo(-p.radius, 6);
+      ctx.moveTo(p.radius * 1.7, 0);
+      ctx.lineTo(-p.radius * 0.4, -7);
+      ctx.lineTo(-p.radius * 1.2, 0);
+      ctx.lineTo(-p.radius * 0.4, 7);
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
+    } else if (fid === 'flame' || fid === 'dragon') {
+      // Flickering flame/dragon orb with bright inner core & trailing flame tongues
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-p.radius * 0.4, -p.radius * 0.85);
+      ctx.lineTo(-p.radius * 2.1, -Math.sin(this.worldTime * 22) * 5);
+      ctx.lineTo(-p.radius * 0.4, p.radius * 0.85);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = p.secondaryColor;
+      ctx.beginPath();
+      ctx.arc(p.radius * 0.18, 0, p.radius * 0.56, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (fid === 'kitsune') {
+      // Azure fox-fire orb with twin swirling tail wisps
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(-p.radius * 0.5, -5);
+      ctx.quadraticCurveTo(-p.radius * 1.4, -14, -p.radius * 2.1, -4);
+      ctx.moveTo(-p.radius * 0.5, 5);
+      ctx.quadraticCurveTo(-p.radius * 1.4, 14, -p.radius * 2.1, 4);
+      ctx.stroke();
+    } else if (fid === 'blade') {
+      // Sharp spinning crescent air-cutter blade
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(-6, 0, p.radius * 1.15, -0.95, 0.95);
+      ctx.stroke();
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(-3, 0, p.radius * 1.15, -0.85, 0.85);
+      ctx.stroke();
+    } else if (fid === 'rumble') {
+      // Jagged lightning bolt orb
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-p.radius * 1.7, -5);
+      ctx.lineTo(-p.radius * 0.7, 5);
+      ctx.lineTo(0, -4);
+      ctx.lineTo(p.radius * 0.9, 4);
+      ctx.stroke();
+    } else if (fid === 'dough') {
+      // Glossy frosted mochi ring
+      ctx.strokeStyle = '#f5deb3';
+      ctx.lineWidth = Math.max(7, p.radius * 0.55);
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 0.72, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#fbcfe8';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 0.72, -1, 1.5);
       ctx.stroke();
     } else if (p.kind === 'beam_bolt') {
       ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.roundRect(-p.radius * 1.4, -p.radius * 0.55, p.radius * 2.8, p.radius * 1.1, 10);
+      ctx.roundRect(-p.radius * 1.6, -p.radius * 0.55, p.radius * 3.2, p.radius * 1.1, 10);
       ctx.fill();
       ctx.fillStyle = p.secondaryColor;
       ctx.beginPath();
-      ctx.roundRect(-p.radius, -p.radius * 0.25, p.radius * 2, p.radius * 0.5, 6);
+      ctx.roundRect(-p.radius * 1.1, -p.radius * 0.25, p.radius * 2.2, p.radius * 0.5, 6);
       ctx.fill();
     } else {
       ctx.fillStyle = p.color;
@@ -4714,6 +5246,7 @@ export class GameEngine {
 
   private drawAoe(ctx: CanvasRenderingContext2D, a: ActiveAoe) {
     const t = Math.max(0, a.life / a.maxLife);
+    const fid = a.fruitId;
     ctx.save();
     ctx.globalAlpha = a.kind === 'telegraph' ? 0.55 : t;
     if (a.kind === 'telegraph') {
@@ -4730,6 +5263,100 @@ export class GameEngine {
       ctx.lineWidth = 10 * t;
       ctx.beginPath();
       ctx.arc(a.x, a.y, a.radius, this.pFacing - 1.1, this.pFacing + 1.1);
+      ctx.stroke();
+    } else if (fid === 'ice' || a.kind === 'ice') {
+      // Hexagonal crystal frost burst
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.72)';
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const ang = (i * Math.PI) / 3 + (1 - t) * 0.2;
+        const r = a.radius * (1.1 - t * 0.2);
+        const px = a.x + Math.cos(ang) * r;
+        const py = a.y + Math.sin(ang) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (fid === 'flame' || fid === 'dragon') {
+      // Layered solar fire explosion / flame pillar
+      ctx.fillStyle = a.color;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius * (1.1 - t * 0.25), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius * 0.58 * t, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ea580c';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius * 1.05, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (fid === 'magma' || a.kind === 'lava') {
+      // Bubbling molten lava pool with dark obsidian crust
+      ctx.fillStyle = '#ea580c';
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      for (let i = 0; i < 3; i++) {
+        const ang = i * 2.1 + this.worldTime * 2;
+        ctx.beginPath();
+        ctx.arc(a.x + Math.cos(ang) * a.radius * 0.42, a.y + Math.sin(ang) * a.radius * 0.42, a.radius * 0.16 * t, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (fid === 'rumble') {
+      // Lightning dome with jagged inner bolts
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2 + this.worldTime * 10;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(a.x + Math.cos(ang + 0.25) * a.radius * 0.55, a.y + Math.sin(ang + 0.25) * a.radius * 0.55);
+        ctx.lineTo(a.x + Math.cos(ang) * a.radius * 0.95, a.y + Math.sin(ang) * a.radius * 0.95);
+        ctx.stroke();
+      }
+    } else if (fid === 'light' || fid === 'buddha') {
+      // Dazzling golden starlight / lotus shockwave
+      ctx.strokeStyle = '#facc15';
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.42)';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius * (1.12 - t * 0.35), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(a.x - a.radius * 0.9, a.y);
+      ctx.lineTo(a.x + a.radius * 0.9, a.y);
+      ctx.moveTo(a.x, a.y - a.radius * 0.9);
+      ctx.lineTo(a.x, a.y + a.radius * 0.9);
+      ctx.stroke();
+    } else if (fid === 'portal') {
+      // Swirling dimensional vortex ring
+      ctx.strokeStyle = '#818cf8';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius, this.worldTime * 8, this.worldTime * 8 + Math.PI * 1.55);
+      ctx.stroke();
+      ctx.strokeStyle = '#e0e7ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius * 0.65, -this.worldTime * 10, -this.worldTime * 10 + Math.PI * 1.4);
       ctx.stroke();
     } else {
       ctx.fillStyle = a.color;
